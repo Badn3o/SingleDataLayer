@@ -1,0 +1,182 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://sdl.architecture/schemas/ontology.schema.json",
+  "title": "SDL Neutral Ontology Schema",
+  "description": "Esquema formal para validar artefactos Ontology-as-Code de una arquitectura Single Data Layer (SDL).",
+  "type": "object",
+  "required": ["version", "objectTypes", "links", "bindings"],
+  "additionalProperties": false,
+  "properties": {
+    "version": {
+      "type": "string",
+      "pattern": "^(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)$"
+    },
+    "objectTypes": {
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": {
+        "type": "object",
+        "required": ["label", "owner", "freshnessSlaMinutes", "primaryKey", "properties"],
+        "additionalProperties": false,
+        "properties": {
+          "label": { "type": "string", "minLength": 1 },
+          "description": { "type": "string" },
+          "owner": { "type": "string", "format": "email" },
+          "status": {
+            "type": "string",
+            "enum": ["healthy", "degraded", "deprecated"],
+            "default": "healthy"
+          },
+          "sunsetDate": { "type": "string", "format": "date" },
+          "freshnessSlaMinutes": { "type": "integer", "minimum": 1 },
+          "largeTable": { "type": "boolean", "default": false },
+          "primaryKey": { "type": "string", "minLength": 1 },
+          "rlsPolicy": {
+            "type": "object",
+            "required": ["tenantProperty", "required"],
+            "additionalProperties": false,
+            "properties": {
+              "tenantProperty": { "type": "string", "minLength": 1 },
+              "required": { "type": "boolean" }
+            }
+          },
+          "properties": {
+            "type": "object",
+            "minProperties": 1,
+            "additionalProperties": {
+              "type": "object",
+              "required": ["type", "sensitivity"],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": ["string", "integer", "number", "boolean", "date", "timestamp"]
+                },
+                "sensitivity": {
+                  "type": "string",
+                  "enum": ["public", "internal", "confidential", "pii"]
+                },
+                "maskingPolicy": {
+                  "type": "string",
+                  "enum": ["none", "hash", "redact", "partial"],
+                  "default": "none"
+                },
+                "deprecated": { "type": "boolean", "default": false },
+                "sunsetDate": { "type": "string", "format": "date" },
+                "standard": {
+                  "type": "object",
+                  "required": ["system", "term", "match"],
+                  "additionalProperties": false,
+                  "properties": {
+                    "system": {
+                      "type": "string",
+                      "enum": ["schema.org", "GS1", "ISO", "FHIR"]
+                    },
+                    "term": { "type": "string", "minLength": 1 },
+                    "match": {
+                      "type": "string",
+                      "enum": ["exact", "approximate", "related"]
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "links": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "required": ["source", "target", "cardinality", "joinKeys", "measuredCoverage", "temporalWindow"],
+        "additionalProperties": false,
+        "properties": {
+          "source": { "type": "string", "minLength": 1 },
+          "target": { "type": "string", "minLength": 1 },
+          "cardinality": {
+            "type": "string",
+            "enum": ["1:1", "1:N", "N:1", "N:M"]
+          },
+          "joinKeys": {
+            "type": "object",
+            "required": ["source", "target"],
+            "additionalProperties": false,
+            "properties": {
+              "source": { "type": "string", "minLength": 1 },
+              "target": { "type": "string", "minLength": 1 }
+            }
+          },
+          "measuredCoverage": { "type": "number", "minimum": 0, "maximum": 1 },
+          "temporalWindow": { "type": "string", "minLength": 1 },
+          "note": { "type": "string" }
+        }
+      }
+    },
+    "bindings": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": {
+          "type": "object",
+          "required": ["catalog", "namespace", "table", "freshnessColumn", "columns"],
+          "additionalProperties": false,
+          "properties": {
+            "catalog": { "type": "string", "minLength": 1 },
+            "namespace": { "type": "string", "minLength": 1 },
+            "table": { "type": "string", "minLength": 1 },
+            "freshnessColumn": { "type": "string", "minLength": 1 },
+            "partitionColumns": {
+              "type": "array",
+              "items": { "type": "string", "minLength": 1 }
+            },
+            "columns": {
+              "type": "object",
+              "additionalProperties": { "type": "string", "minLength": 1 }
+            },
+            "unbound": {
+              "type": "array",
+              "items": { "type": "string", "minLength": 1 }
+            }
+          }
+        }
+      }
+    },
+    "semanticViews": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "required": ["baseObjectType", "owner", "grain", "metrics"],
+        "additionalProperties": false,
+        "properties": {
+          "baseObjectType": { "type": "string", "minLength": 1 },
+          "description": { "type": "string" },
+          "owner": { "type": "string", "format": "email" },
+          "grain": {
+            "type": "array",
+            "minItems": 1,
+            "items": { "type": "string", "minLength": 1 }
+          },
+          "materialized": { "type": "boolean", "default": false },
+          "refreshSlaMinutes": { "type": "integer", "minimum": 1 },
+          "metrics": {
+            "type": "object",
+            "minProperties": 1,
+            "additionalProperties": {
+              "type": "object",
+              "required": ["fn", "expression"],
+              "additionalProperties": false,
+              "properties": {
+                "fn": {
+                  "type": "string",
+                  "enum": ["count", "count_distinct", "sum", "avg", "min", "max"]
+                },
+                "expression": { "type": "string", "minLength": 1 }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

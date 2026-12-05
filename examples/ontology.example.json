@@ -1,0 +1,128 @@
+{
+  "version": "1.0.0",
+  "objectTypes": {
+    "Order": {
+      "label": "Pedido",
+      "description": "Orden de compra confirmada en el canal comercial.",
+      "owner": "domain-commerce@enterprise.org",
+      "status": "healthy",
+      "freshnessSlaMinutes": 15,
+      "primaryKey": "orderId",
+      "rlsPolicy": {
+        "tenantProperty": "tenantId",
+        "required": true
+      },
+      "properties": {
+        "orderId": {
+          "type": "string",
+          "sensitivity": "internal",
+          "standard": { "system": "schema.org", "term": "orderNumber", "match": "exact" }
+        },
+        "tenantId": {
+          "type": "string",
+          "sensitivity": "internal"
+        },
+        "customerEmail": {
+          "type": "string",
+          "sensitivity": "pii",
+          "maskingPolicy": "redact",
+          "standard": { "system": "schema.org", "term": "email", "match": "exact" }
+        },
+        "totalAmount": {
+          "type": "number",
+          "sensitivity": "internal"
+        },
+        "updatedAt": {
+          "type": "timestamp",
+          "sensitivity": "internal"
+        }
+      }
+    },
+    "Shipment": {
+      "label": "Envío",
+      "description": "Expedición logística asociada a uno o varios pedidos.",
+      "owner": "domain-logistics@enterprise.org",
+      "status": "healthy",
+      "freshnessSlaMinutes": 30,
+      "primaryKey": "shipmentId",
+      "rlsPolicy": {
+        "tenantProperty": "tenantId",
+        "required": true
+      },
+      "properties": {
+        "shipmentId": {
+          "type": "string",
+          "sensitivity": "internal"
+        },
+        "tenantId": {
+          "type": "string",
+          "sensitivity": "internal"
+        },
+        "orderId": {
+          "type": "string",
+          "sensitivity": "internal"
+        },
+        "dispatchedAt": {
+          "type": "timestamp",
+          "sensitivity": "internal"
+        }
+      }
+    }
+  },
+  "links": {
+    "shipmentOfOrder": {
+      "source": "Shipment",
+      "target": "Order",
+      "cardinality": "N:1",
+      "joinKeys": { "source": "orderId", "target": "orderId" },
+      "measuredCoverage": 0.994,
+      "temporalWindow": "P30D",
+      "note": "Medido sobre ventana móvil de 30 días."
+    }
+  },
+  "bindings": {
+    "iceberg-prod": {
+      "Order": {
+        "catalog": "sdl",
+        "namespace": "commerce",
+        "table": "orders",
+        "freshnessColumn": "updated_at",
+        "columns": {
+          "orderId": "order_id",
+          "tenantId": "tenant_id",
+          "customerEmail": "cust_email",
+          "totalAmount": "gross_total",
+          "updatedAt": "updated_at"
+        },
+        "unbound": ["taxBreakdown"]
+      },
+      "Shipment": {
+        "catalog": "sdl",
+        "namespace": "logistics",
+        "table": "shipments",
+        "freshnessColumn": "dispatched_at",
+        "columns": {
+          "shipmentId": "shipment_id",
+          "tenantId": "tenant_id",
+          "orderId": "order_id",
+          "dispatchedAt": "dispatched_at"
+        },
+        "unbound": []
+      }
+    }
+  },
+  "semanticViews": {
+    "dailyOrdersByTenant": {
+      "description": "Agregación diaria de pedidos e importe bruto por tenant.",
+      "baseObjectType": "Order",
+      "owner": "domain-commerce@enterprise.org",
+      "grain": ["tenantId", "orderDate"],
+      "materialized": false,
+      "refreshSlaMinutes": 60,
+      "metrics": {
+        "orderCount": { "fn": "count", "expression": "COUNT(orderId)" },
+        "grossRevenue": { "fn": "sum", "expression": "SUM(totalAmount)" }
+      }
+    }
+  }
+}

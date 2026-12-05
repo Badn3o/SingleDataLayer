@@ -1,0 +1,119 @@
+{
+  "protocol": "mcp",
+  "jsonrpc": "2.0",
+  "resources": [
+    {
+      "uri": "ontology://catalog",
+      "name": "SDL Neutral Ontology Catalog",
+      "description": "Grafo completo de objectTypes, links, coberturas medidas, semanticViews y estado operativo.",
+      "mimeType": "application/json"
+    },
+    {
+      "uri": "ontology://standards",
+      "name": "SDL Industry Standards Mapping",
+      "description": "Mapeo verificado hacia vocabularios externos (schema.org, GS1, ISO, FHIR).",
+      "mimeType": "application/json"
+    }
+  ],
+  "tools": [
+    {
+      "name": "sdl_query_objects",
+      "description": "Ejecuta una consulta declarativa ObjectQuery gobernada (sin SQL libre) con snapshot pinning automático y enmascaramiento PII.",
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true
+      },
+      "inputSchema": {
+        "type": "object",
+        "required": ["objectType", "limit"],
+        "additionalProperties": false,
+        "properties": {
+          "objectType": { "type": "string" },
+          "properties": { "type": "array", "items": { "type": "string" } },
+          "filters": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["property", "op"],
+              "properties": {
+                "property": { "type": "string" },
+                "op": { "type": "string", "enum": ["eq", "neq", "in", "gte", "lte", "between", "is_null", "is_not_null"] },
+                "value": {}
+              }
+            }
+          },
+          "window": {
+            "type": "object",
+            "required": ["property", "from", "to"],
+            "properties": {
+              "property": { "type": "string" },
+              "from": { "type": "string", "format": "date-time" },
+              "to": { "type": "string", "format": "date-time" }
+            }
+          },
+          "traverse": {
+            "type": "object",
+            "required": ["link", "targetProperties", "maxDepth"],
+            "properties": {
+              "link": { "type": "string" },
+              "targetProperties": { "type": "array", "items": { "type": "string" } },
+              "maxDepth": { "type": "integer", "const": 1 }
+            }
+          },
+          "limit": { "type": "integer", "minimum": 1, "maximum": 10000 },
+          "snapshotId": { "type": "string" },
+          "branch": { "type": "string", "default": "main" }
+        }
+      },
+      "outputSchema": {
+        "type": "object",
+        "required": ["snapshotId", "branch", "rows", "rowCount", "truncated", "piiColumnsMasked"],
+        "properties": {
+          "snapshotId": { "type": "string" },
+          "branch": { "type": "string" },
+          "rows": { "type": "array", "items": { "type": "object" } },
+          "rowCount": { "type": "integer" },
+          "truncated": { "type": "boolean" },
+          "piiColumnsMasked": { "type": "array", "items": { "type": "string" } }
+        }
+      }
+    },
+    {
+      "name": "sdl_check_freshness",
+      "description": "Consulta la marca temporal más reciente de una entidad y su cumplimiento respecto al SLA.",
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true
+      },
+      "inputSchema": {
+        "type": "object",
+        "required": ["objectType"],
+        "additionalProperties": false,
+        "properties": {
+          "objectType": { "type": "string" }
+        }
+      },
+      "outputSchema": {
+        "type": "object",
+        "required": ["objectType", "status", "latestTimestampUtc", "slaMinutes", "withinSla"],
+        "properties": {
+          "objectType": { "type": "string" },
+          "status": { "type": "string", "enum": ["healthy", "degraded", "deprecated"] },
+          "latestTimestampUtc": { "type": ["string", "null"], "format": "date-time" },
+          "slaMinutes": { "type": "integer" },
+          "withinSla": { "type": "boolean" }
+        }
+      }
+    }
+  ],
+  "errorCodes": {
+    "-32602": "Invalid params (propiedad o tipo fuera de ontología)",
+    "-32001": "Unauthorized (actor sin permiso nominal)",
+    "-32002": "Forbidden (política PII o RLS denegada)",
+    "-32003": "Quota exceeded (límite de coste o rate-limit superado)",
+    "-32004": "Snapshot not found or expired",
+    "-32005": "Pruning gate rejected (consulta sin filtro sobre partición en tabla > 10 GB)"
+  }
+}
