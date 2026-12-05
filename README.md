@@ -2,13 +2,13 @@
 
 > **Superando el modelo Medallion mediante Ontología Neutral, Camino de Consulta Gobernado y Lakehouse Agéntico**
 
-**Autor:** David Sanz · **Licencia / Uso:** Especificación abierta de arquitectura de datos · **Versión:** 2.2
+**Autor:** David Sanz · **Licencia / Uso:** Especificación abierta de arquitectura de datos · **Versión:** 2.3
 
 ---
 
-## Qué es la *Single Data Layer* (SDL)
+## Qué es la *Single Data Layer* (SDL) y *Agentic SPOT*
 
-La arquitectura **Single Data Layer (SDL)** sustituye la progresión física en tres capas del modelo *Medallion* (*Bronze → Silver → Gold*) por **un único sustrato de almacenamiento abierto y versionable** (Apache Iceberg) gobernado desde el exterior por una **Ontología Neutral de Plataforma (*Ontology-as-Code*)**, un **Camino de Consulta Declarativo** sin SQL libre y un **Plano de Control** unificado para **BI tradicional, aplicaciones y agentes de IA (vía MCP)**.
+La arquitectura **Single Data Layer (SDL)** materializa el paradigma **Agentic SPOT (*Single Point of Truth*)**: un único punto de verdad semántico, transaccional y de gobierno para **BI tradicional, aplicaciones y agentes de IA**. Para lograrlo, sustituye la progresión física en tres capas del modelo *Medallion* (*Bronze → Silver → Gold*) por **un único sustrato de almacenamiento abierto y versionable** (Apache Iceberg) gobernado desde el exterior por una **Ontología Neutral de Plataforma (*Ontology-as-Code*)**, un **Camino de Consulta Declarativo** sin SQL libre y un **Plano de Control** unificado vía **Model Context Protocol (MCP)**.
 
 ![Single Data Layer vs Medallion](assets/sdl-linkedin.jpg)
 
@@ -53,6 +53,7 @@ flowchart LR
 
 | Documento | Alcance | Contenido principal |
 |---|---|---|
+| [`docs/00-manifiesto-agentic-spot.md`](docs/00-manifiesto-agentic-spot.md) | **Manifiesto Agentic SPOT** | El paradigma *Single Point of Truth* para IA agéntica (Estado, Semántica, Gobierno, Fiabilidad), cómo encaja e interfiere con SDL y blindaje frente a SPOF/Data Mesh. |
 | [`docs/01-arquitectura-y-tesis.md`](docs/01-arquitectura-y-tesis.md) | **Arquitectura y Tesis** | Crítica al modelo Medallion, definición formal $\text{SDL} = \langle \mathcal{S}_{\text{físico}}, \mathcal{O}, \mathcal{Q}_{\text{gov}}, \mathcal{C}_{\text{agéntico}} \rangle$, comparativa Iceberg/Delta/Hudi, límites y matriz de decisión. |
 | [`docs/02-manual-de-diseno.md`](docs/02-manual-de-diseno.md) | **Manual de Diseño** | Especificación $\mathcal{O}=(E,R,B,S,G,V)$, diagrama ER, entidades vs. vistas semánticas, evolución de esquema (SemVer), contratos TypeScript, MCP JSON-RPC 2.0 y trazas OpenTelemetry GenAI. |
 | [`docs/03-manual-de-implementacion.md`](docs/03-manual-de-implementacion.md) | **Manual de Implementación** | Guía paso a paso: DDL Iceberg, compilación *Scoped Fail-Closed*, *Governed Query Path* (RLS/CLS + PII), servidor MCP de solo lectura y flujo WAP con diagrama de secuencia. |
