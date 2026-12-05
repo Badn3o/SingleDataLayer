@@ -1,0 +1,64 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "SDL BI & Semantic Gateway Configuration",
+  "type": "object",
+  "required": ["gatewayVersion", "transport", "endpoints", "extractPolicy"],
+  "properties": {
+    "gatewayVersion": { "type": "string" },
+    "transport": {
+      "type": "object",
+      "properties": {
+        "arrowFlightSql": { "type": "boolean", "default": true },
+        "postgresWire": { "type": "boolean", "default": true },
+        "restJson": { "type": "boolean", "default": true }
+      }
+    },
+    "extractPolicy": {
+      "type": "object",
+      "description": "Gobierno para herramientas BI en modo Import/Extract.",
+      "properties": {
+        "allowRawTableExtract": { "type": "boolean", "const": false },
+        "requireSemanticViewOrObjectQuery": { "type": "boolean", "const": true },
+        "requireSnapshotPinning": { "type": "boolean", "default": true },
+        "maxExtractRows": { "type": "integer", "default": 500000 }
+      }
+    },
+    "endpoints": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["semanticView", "cacheTtlSeconds", "maxConcurrentQueries", "enforceRls"],
+        "properties": {
+          "semanticView": { "type": "string" },
+          "cacheTtlSeconds": { "type": "integer", "minimum": 0 },
+          "maxConcurrentQueries": { "type": "integer", "minimum": 1 },
+          "enforceRls": { "type": "boolean", "const": true },
+          "maskPiiByDefault": { "type": "boolean", "const": true }
+        }
+      }
+    }
+  },
+  "example": {
+    "gatewayVersion": "1.0.0",
+    "transport": {
+      "arrowFlightSql": true,
+      "postgresWire": true,
+      "restJson": true
+    },
+    "extractPolicy": {
+      "allowRawTableExtract": false,
+      "requireSemanticViewOrObjectQuery": true,
+      "requireSnapshotPinning": true,
+      "maxExtractRows": 500000
+    },
+    "endpoints": [
+      {
+        "semanticView": "dailyOrdersByTenant",
+        "cacheTtlSeconds": 300,
+        "maxConcurrentQueries": 50,
+        "enforceRls": true,
+        "maskPiiByDefault": true
+      }
+    ]
+  }
+}

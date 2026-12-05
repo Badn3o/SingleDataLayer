@@ -2,35 +2,54 @@
 
 > **Superando el modelo Medallion mediante Ontología Neutral, Camino de Consulta Gobernado y Lakehouse Agéntico**
 
-**Autor:** David Sanz · **Licencia / Uso:** Especificación abierta de arquitectura de datos · **Versión:** 2.0
+**Autor:** David Sanz · **Licencia / Uso:** Especificación abierta de arquitectura de datos · **Versión:** 2.1
 
 ---
 
 ## Qué es la *Single Data Layer* (SDL)
 
-La arquitectura **Single Data Layer (SDL)** propone sustituir la progresión física en tres capas del modelo *Medallion* (*Bronze → Silver → Gold*) por **un único sustrato de almacenamiento abierto y versionable** (Apache Iceberg) gobernado desde el exterior por una **Ontología Neutral de Plataforma (*Ontology-as-Code*)**, un **Camino de Consulta Declarativo** sin SQL libre y un **Plano de Control Agéntico** expuesto vía **Model Context Protocol (MCP)**.
+La arquitectura **Single Data Layer (SDL)** sustituye la progresión física en tres capas del modelo *Medallion* (*Bronze → Silver → Gold*) por **un único sustrato de almacenamiento abierto y versionable** (Apache Iceberg) gobernado desde el exterior por una **Ontología Neutral de Plataforma (*Ontology-as-Code*)**, un **Camino de Consulta Declarativo** sin SQL libre y un **Plano de Control** unificado para **BI tradicional, aplicaciones y agentes de IA (vía MCP)**.
+
+![Single Data Layer vs Medallion](assets/sdl-linkedin.jpg)
 
 ```mermaid
 flowchart LR
-    subgraph MED["Modelo Medallion Tradicional (3 copias físicas)"]
-        direction LR
-        M0["Fuentes"] --> M1["Bronze"] --> M2["Silver"] --> M3["Gold"] --> M4["BI / SQL libre"]
+    subgraph ING["Modelos de Ingesta"]
+        I1["Batch / Micro-Batch WAP"]
+        I2["Streaming / CDC (Merge-on-Read)"]
+        I3["Federado Virtual (DataConnector)"]
     end
 
-    subgraph SDL["Single Data Layer (1 sustrato + Ontología + Control Agéntico)"]
-        direction LR
-        S0["Fuentes"] --> S1["Sustrato Único Iceberg\n(Snapshots · WAP Branches · Tags)"]
-        S1 <--> S2["Conector Declarativo\n(ObjectQuery · RLS/CLS · PII)"]
-        S2 <--> S3["Ontología Neutral\n(Ontology-as-Code)"]
-        S2 --> S4["BI / Apps / Agentes IA (MCP)"]
+    subgraph SDL["Sustrato Único Iceberg"]
+        S1["Tablas Abiertas Únicas\n(Snapshots · WAP Branches · Quarantine · Tags)"]
     end
+
+    subgraph GOV["Núcleo de Gobierno y Semántica"]
+        S2["Governed Query Path\n(ObjectQuery · RLS/CLS · PII · FinOps)"]
+        S3["Ontología Neutral\n(E, R, B, S, G, V)"]
+    end
+
+    subgraph EXP["Explotación Unificada"]
+        E1["BI Tradicional (Arrow Flight / Postgres Wire)"]
+        E2["Apps Web (REST / Declarativo)"]
+        E3["Agentes IA (MCP JSON-RPC 2.0)"]
+    end
+
+    I1 --> S1
+    I2 --> S1
+    I3 -.-> S2
+    S1 <--> S2
+    S2 <--> S3
+    S2 --> E1
+    S2 --> E2
+    S2 --> E3
 ```
 
 ---
 
 ## Mapa del Repositorio
 
-### 1. Serie de Manuales Técnicos
+### 1. Serie de Manuales Técnicos (Arquitectura, Diseño, Implementación, Ingesta, BI, Verificación y Operación)
 
 | Documento | Alcance | Contenido principal |
 |---|---|---|
@@ -39,31 +58,27 @@ flowchart LR
 | [`docs/03-manual-de-implementacion.md`](docs/03-manual-de-implementacion.md) | **Manual de Implementación** | Guía paso a paso: DDL Iceberg, compilación *Scoped Fail-Closed*, *Governed Query Path* (RLS/CLS + PII), servidor MCP de solo lectura y flujo WAP con diagrama de secuencia. |
 | [`docs/04-manual-de-verificacion.md`](docs/04-manual-de-verificacion.md) | **Manual de Verificación** | Matriz de pruebas en 5 niveles (integridad ontológica, seguridad adversaria, *snapshot pinning*, puertas WAP, ráfagas agénticas) y marco cuantitativo (SAF, $L_{e2e}$, TCO). |
 | [`docs/05-manual-de-operacion.md`](docs/05-manual-de-operacion.md) | **Manual de Operación (SRE)** | Mantenimiento autónomo (*compaction*, *expire_snapshots*), SLIs/SLOs, diagrama de estados, modelo FinOps (*Pruning Gate* + *Circuit Breaker*), *runbooks* y BCP/DR. |
-| [`docs/manual-single-data-layer.md`](docs/manual-single-data-layer.md) | **Edición Consolidada** | Documento íntegro en un único fichero para lectura continua o exportación académica. |
+| [`docs/06-ingesta-y-modelos-de-carga.md`](docs/06-ingesta-y-modelos-de-carga.md) | **Ingesta y Modelos de Carga** | Cinco modelos (*Batch WAP*, *Streaming CDC Merge-on-Read*, *Federado Virtual*, *Raw Archive*, *Enriquecimiento Agéntico*), *SchemaContractGate* y ramas de cuarentena. |
+| [`docs/07-integracion-bi-y-visualizacion.md`](docs/07-integracion-bi-y-visualizacion.md) | **BI y Visualización** | Encaje de Power BI, Tableau, Looker y Superset mediante *Headless Semantic Gateway* (Arrow Flight SQL), materializaciones selectivas y gobierno de *Import/Extract*. |
+| [`docs/manual-single-data-layer.md`](docs/manual-single-data-layer.md) | **Edición Consolidada** | Documento núcleo unificado para lectura continua o exportación académica. |
 
-### 2. Artefactos Técnicos, Contratos y Esquemas
+### 2. Contratos, Esquemas, SQL y Ejemplos
 
 | Ruta | Tipo | Descripción |
 |---|---|---|
 | [`schemas/ontology.schema.json`](schemas/ontology.schema.json) | JSON Schema (Draft 2020-12) | Esquema formal para validar instancias de ontología (`objectTypes`, `links`, `bindings`, `semanticViews`). |
-| [`schemas/mcp-tools.json`](schemas/mcp-tools.json) | Especificación MCP | Definición JSON-RPC 2.0 de *Resources* (`ontology://catalog`, `ontology://standards`), *Tools* (`sdl_query_objects`, `sdl_check_freshness`) y códigos de error. |
+| [`schemas/mcp-tools.json`](schemas/mcp-tools.json) | Especificación MCP | Definición JSON-RPC 2.0 de *Resources*, *Tools* y códigos de error (`-32602`..`-32005`). |
+| [`schemas/bi-gateway.json`](schemas/bi-gateway.json) | Esquema Gateway BI | Configuración de transporte (Arrow Flight SQL / Postgres Wire), caché y política estricta de *Import/Extract*. |
 | [`contracts/connector.ts`](contracts/connector.ts) | Contratos TypeScript | Interfaces `DataConnector`, `ObjectQuery`, `QueryFilter`, `ExecutionContext`, `ObjectSet`, `ConnectorResult<T>` y `ConnectorHealth`. |
+| [`contracts/ingestion-pipeline.ts`](contracts/ingestion-pipeline.ts) | Contratos Ingesta | Interfaces `IngestionJobConfig`, `IngestionMode`, `SchemaContractGate` y `IngestionAuditResult`. |
 | [`examples/ontology.example.json`](examples/ontology.example.json) | Ejemplo validado | Instancia completa de ontología con `Order`, `Shipment`, vínculo `shipmentOfOrder`, *bindings* Iceberg y `semanticViews`. |
 | [`sql/01-iceberg-ddl.sql`](sql/01-iceberg-ddl.sql) | DDL Apache Iceberg | Creación de *namespaces*, tablas con *hidden partitioning*, `write.wap.enabled = true` y tabla de trazas `agent_traces`. |
-| [`sql/02-wap-and-maintenance.sql`](sql/02-wap-and-maintenance.sql) | SQL Operativo / WAP | Flujo completo *Write-Audit-Publish* (`CREATE BRANCH`, `fast_forward`, `cherrypick_snapshot`), *Tags* y procedimientos `CALL sdl.system.*`. |
+| [`sql/02-wap-and-maintenance.sql`](sql/02-wap-and-maintenance.sql) | SQL Operativo / WAP | Flujo *Write-Audit-Publish* (`CREATE BRANCH`, `fast_forward`, `cherrypick_snapshot`), *Tags* y procedimientos `CALL sdl.system.*`. |
+| [`sql/03-streaming-cdc-and-bi-views.sql`](sql/03-streaming-cdc-and-bi-views.sql) | SQL CDC y Vistas BI | Tabla Iceberg `merge-on-read` para streaming CDC, rama de cuarentena y proyección `sv_daily_orders_by_tenant`. |
 
 ---
 
-## Pilares de la Arquitectura
-
-1. **Sustrato Físico Único ($\mathcal{S}_{\text{físico}}$):** Una única ingesta sobre **Apache Iceberg** con *snapshots* inmutables, *time-travel*, *hidden partitioning* y ramas WAP sin duplicación física.
-2. **Ontología Neutral ($\mathcal{O}$):** El significado del negocio, las claves de unión verificadas con cobertura empírica, los estándares (`schema.org`, `GS1`, `ISO`, `FHIR`) y la clasificación PII viven fuera del motor como código versionado.
-3. **Camino de Consulta Gobernado ($\mathcal{Q}_{\text{gov}}$):** Cero SQL libre; consultas declarativas (`ObjectQuery`) con listas blancas, RLS/CLS determinista, enmascaramiento PII y control FinOps.
-4. **Plano de Control Agéntico ($\mathcal{C}_{\text{agéntico}}$):** Exposición vía **MCP** en solo lectura por defecto, *snapshot pinning* para reproducibilidad determinista y trazabilidad **W3C Trace Context / OpenTelemetry GenAI**.
-
----
-
-## Validación Rápida del Ejemplo de Ontología
+## Validación Rápida
 
 ```bash
 python -c "import json, jsonschema; s=json.load(open('schemas/ontology.schema.json')); d=json.load(open('examples/ontology.example.json')); jsonschema.validate(d, s); print('VALIDATED OK')"
