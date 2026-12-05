@@ -2,7 +2,7 @@
 
 > **Superando el modelo Medallion mediante Ontología Neutral, Camino de Consulta Gobernado y Lakehouse Agéntico**
 
-**Autor:** David Sanz · **Licencia / Uso:** Especificación abierta de arquitectura de datos · **Versión:** 2.1
+**Autor:** David Sanz · **Licencia / Uso:** Especificación abierta de arquitectura de datos · **Versión:** 2.2
 
 ---
 
@@ -60,6 +60,9 @@ flowchart LR
 | [`docs/05-manual-de-operacion.md`](docs/05-manual-de-operacion.md) | **Manual de Operación (SRE)** | Mantenimiento autónomo (*compaction*, *expire_snapshots*), SLIs/SLOs, diagrama de estados, modelo FinOps (*Pruning Gate* + *Circuit Breaker*), *runbooks* y BCP/DR. |
 | [`docs/06-ingesta-y-modelos-de-carga.md`](docs/06-ingesta-y-modelos-de-carga.md) | **Ingesta y Modelos de Carga** | Cinco modelos (*Batch WAP*, *Streaming CDC Merge-on-Read*, *Federado Virtual*, *Raw Archive*, *Enriquecimiento Agéntico*), *SchemaContractGate* y ramas de cuarentena. |
 | [`docs/07-integracion-bi-y-visualizacion.md`](docs/07-integracion-bi-y-visualizacion.md) | **BI y Visualización** | Encaje de Power BI, Tableau, Looker y Superset mediante *Headless Semantic Gateway* (Arrow Flight SQL), materializaciones selectivas y gobierno de *Import/Extract*. |
+| [`docs/08-migracion-desde-medallion.md`](docs/08-migracion-desde-medallion.md) | **Migración desde Medallion** | Estrategia *Strangler Fig* en 3 fases (envolver, desviar nuevas fuentes, apagar capas redundantes), paridad en sombra y riesgos de transición. |
+| [`docs/09-datos-no-estructurados-y-rag.md`](docs/09-datos-no-estructurados-y-rag.md) | **Multimodalidad y RAG** | Integración de documentos y *embeddings* en la ontología, filtrado RLS/PII *pre-retrieval*, trazabilidad y gestión GDPR. |
+| [`docs/10-modelo-operativo-y-antipatrones.md`](docs/10-modelo-operativo-y-antipatrones.md) | **Modelo Operativo y RACI** | Gobierno federado en Git (`CODEOWNERS`), matriz RACI, catálogo de 5 antipatrones SDL y límites de adopción. |
 | [`docs/manual-single-data-layer.md`](docs/manual-single-data-layer.md) | **Edición Consolidada** | Documento núcleo unificado para lectura continua o exportación académica. |
 
 ### 2. Contratos, Esquemas, SQL y Ejemplos
@@ -75,13 +78,18 @@ flowchart LR
 | [`sql/01-iceberg-ddl.sql`](sql/01-iceberg-ddl.sql) | DDL Apache Iceberg | Creación de *namespaces*, tablas con *hidden partitioning*, `write.wap.enabled = true` y tabla de trazas `agent_traces`. |
 | [`sql/02-wap-and-maintenance.sql`](sql/02-wap-and-maintenance.sql) | SQL Operativo / WAP | Flujo *Write-Audit-Publish* (`CREATE BRANCH`, `fast_forward`, `cherrypick_snapshot`), *Tags* y procedimientos `CALL sdl.system.*`. |
 | [`sql/03-streaming-cdc-and-bi-views.sql`](sql/03-streaming-cdc-and-bi-views.sql) | SQL CDC y Vistas BI | Tabla Iceberg `merge-on-read` para streaming CDC, rama de cuarentena y proyección `sv_daily_orders_by_tenant`. |
+| [`poc/`](poc/README.md) | PoC Ejecutable (Python) | Implementación de referencia local (`sdl_engine.py` + `test_sdl_poc.py`) con RLS, PII masking, *Snapshot Pinning* y WAP. |
 
 ---
 
-## Validación Rápida
+## Validación Rápida y PoC Ejecutable
 
 ```bash
+# Validar esquemas y ejemplo de ontología
 python -c "import json, jsonschema; s=json.load(open('schemas/ontology.schema.json')); d=json.load(open('examples/ontology.example.json')); jsonschema.validate(d, s); print('VALIDATED OK')"
+
+# Ejecutar suite de verificación del PoC local (RLS, PII, Inyección, WAP, Snapshot Pinning)
+python -m unittest discover -s poc -v
 ```
 
 ---
@@ -90,6 +98,9 @@ python -c "import json, jsonschema; s=json.load(open('schemas/ontology.schema.js
 
 - **Armbrust, M., Ghodsi, A., Xin, R., & Zaharia, M. (2021).** *Lakehouse: A New Generation of Open Platforms that Unify Data Warehousing and Advanced Analytics*. CIDR 2021.
 - **Dehghani, Z. (2022).** *Data Mesh: Delivering Data-Driven Value at Scale*. O'Reilly Media.
+- **Fowler, M. (2004 / 2024).** *Strangler Fig Application*. martinfowler.com.
+- **Kleppmann, M. (2017).** *Designing Data-Intensive Applications*. O'Reilly Media.
+- **Lewis, P., Perez, E., Piktus, A., et al. (2020).** *Retrieval-Augmented Generation for Knowledge-Intensive NLP Tasks*. NeurIPS 2020.
 - **Saring, J. (2025).** *Agentic AI Lakehouse: A Guide*. ITNEXT / LakeOps.
 - **Apache Software Foundation.** *Apache Iceberg Table Specification (v2/v3)*. https://iceberg.apache.org/spec/
 - **Anthropic / Agentic AI Foundation (Linux Foundation).** *Model Context Protocol (MCP) Specification*. https://modelcontextprotocol.io/
