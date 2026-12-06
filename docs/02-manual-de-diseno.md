@@ -13,23 +13,35 @@ $$\mathcal{O} = (E, R, B, S, G, V)$$
 
 | Conjunto | Clave JSON | Responsabilidad |
 |---|---|---|
-| **$E$ (Entidades)** | `objectTypes` | Conceptos de negocio con `primaryKey`, `status` operativo (`healthy` \| `degraded` \| `deprecated`), `freshnessSlaMinutes` y propiedades tipadas. |
+| **$E$ (Entidades)** | `objectTypes` | Conceptos de negocio con `primaryKey`, `status` operativo (`healthy` \| `degraded` \| `deprecated`), `temporalMode` (`current_state` \| `scd_type_2` \| `bitemporal` \| `append_only`), `freshnessSlaMinutes` y propiedades tipadas (incluyendo `documentRef`). |
 | **$R$ (Relaciones)** | `links` | Vínculos tipados (`1:1`, `1:N`, `N:1`, `N:M`) con `joinKeys`, `measuredCoverage` empírica y `temporalWindow` ISO-8601. |
 | **$B$ (Enlaces)** | `bindings` | Mapeo por conector (`catalog`, `namespace`, `table`, `freshnessColumn`, `columns`) + lista explícita `unbound`. |
 | **$S$ (Estándares)** | `standard` (por propiedad) | Asociación semántica verificada (`exact`, `approximate`, `related`) hacia `schema.org`, `GS1`, `ISO` o `FHIR`. |
-| **$G$ (Gobierno)** | `owner`, `sensitivity`, `maskingPolicy`, `rlsPolicy` | Propietario de negocio, clasificación (`public`, `internal`, `confidential`, `pii`), política de enmascaramiento y aislamiento multi-tenant (RLS). |
-| **$V$ (Vistas Semánticas)** | `semanticViews` | Cubos y métricas agregadas separadas de $E$ para evitar el antipatrón *"un término por cada tabla"*. |
+| **$G$ (Gobierno)** | `owner`, `sensitivity`, `maskingPolicy`, `rlsPolicy`, `vectorIndex` | Propietario de negocio, clasificación (`public`, `internal`, `confidential`, `pii`), enmascaramiento, aislamiento multi-tenant (RLS) y reglas `preRetrievalRls` para RAG. |
+| **$V$ (Vistas Semánticas)** | `semanticViews` | Cubos y métricas agregadas mono-entidad (`baseObjectType`) o multi-entidad (`sourceObjectTypes` + `joinLinks`) separadas de $E$. |
 
 ### Diagrama Entidad-Relación de referencia
 
 ```mermaid
 erDiagram
+    CUSTOMER ||--o{ ORDER : "orderOfCustomer (N:1, SCD2, cov: 0.987)"
     ORDER ||--o{ SHIPMENT : "shipmentOfOrder (N:1, cov: 0.994)"
+    CUSTOMER {
+        string customerVersionId PK "SCD2 surrogate key"
+        string customerId "schema.org:identifier"
+        string tenantId "RLS Key"
+        string email "PII: partial"
+        timestamp validFrom "SCD2 start"
+        timestamp validTo "SCD2 end"
+        boolean isCurrent "Active flag"
+    }
     ORDER {
         string orderId PK "schema.org:orderNumber"
         string tenantId "RLS Key"
+        string customerId FK
         string customerEmail "PII: redact"
         number totalAmount "internal"
+        documentRef contractDocRef "RAG vectorIndex + preRetrievalRls"
         timestamp updatedAt "freshnessColumn"
     }
     SHIPMENT {
@@ -48,7 +60,32 @@ erDiagram
 
 No todo conjunto de datos es un `objectType`:
 - **Entidades ($E$):** Representan objetos operacionales con clave primaria única verificada (ej. `Order`, `Shipment`, `Customer`).
-- **Vistas Semánticas ($V$):** Representan agregaciones o cubos multidimensionales con distinto grano (ej. `dailyOrdersByTenant`). Se declaran en `semanticViews` referenciando las entidades origen y sus expresiones de métrica.
+- **Vistas Semánticas ($V$):** Representan agregaciones, cruces gobernados o cubos multidimensionales con distinto grano (ej. `dailyOrdersByTenant`, `orderFulfillmentSummary`). Se declaran en `semanticViews` referenciando las entidades origen y sus expresiones de métrica.
+
+### 2.1. Temporalidad Histórica SCD Tipo 2 (`temporalMode`)
+
+Aunque Apache Iceberg ofrece *Time Travel* por `snapshotId` (tiempo de transacción física), muchas auditorías de negocio y modelos analíticos necesitan reconstruir el estado histórico válido en el tiempo de negocio (*Valid Time*, p. ej., a qué segmento pertenecía un `Customer` en la fecha de compra). La SDL soporta **Slowly Changing Dimensions (SCD) Tipo 2** de forma declarativa en `objectTypes`:
+
+- **`temporalMode`**: `"current_state"` (por defecto), `"scd_type_2"`, `"bitemporal"` o `"append_only"`.
+- **`validFromProperty` y `validToProperty`** *(obligatorios por JSON Schema cuando `temporalMode` es `"scd_type_2"` o `"bitemporal"`)*: nombran las propiedades `date`/`timestamp` que delimitan el intervalo semiabierto $[\text{validFrom}, \text{validTo})$.
+- **`isCurrentProperty`** *(opcional)*: propiedad booleana de atajo para consultar la versión vigente sin filtros de rango.
+- **Invariante de clave y bitemporalidad:** En entidades `scd_type_2`, `primaryKey` identifica la versión única de fila (ej. `customerVersionId`), mientras el *Audit Gate* WAP verifica la no superposición de intervalos para una misma clave natural (`customerId`). Al combinar `snapshotId` (qué sabía la plataforma) con `[validFromProperty, validToProperty)` (qué era vigente en negocio), la SDL obtiene trazabilidad **bitemporal** nativa.
+
+### 2.2. Vistas Semánticas Multi-Entidad (`sourceObjectTypes` y `joinLinks`)
+
+Para evitar que analistas o agentes ejecuten *joins* SQL arbitrarios fuera de contrato, `semanticViews` soporta tanto vistas simples como vistas multi-entidad gobernadas:
+
+- **Compatibilidad hacia atrás (mono-entidad):** las vistas clásicas siguen declarando `"baseObjectType": "Order"` (obligatorio solo si no se especifica `sourceObjectTypes`).
+- **Vistas multi-entidad (`sourceObjectTypes` + `joinLinks`):** declaran el array de entidades participantes (p. ej. `["Order", "Shipment"]`) y `"joinLinks": ["shipmentOfOrder"]` (obligatorio en JSON Schema cuando `sourceObjectTypes` combina 2 o más entidades) referenciando exclusivamente vínculos tipados en `links` ($R$). Así, el compilador del *Semantic Gateway* resuelve el cruce heredando automáticamente las claves de unión (`joinKeys`), la cobertura medida (`measuredCoverage`) y las políticas RLS de cada entidad participante.
+
+### 2.3. Propiedades Multimodales para RAG Gobernado (`documentRef` y `vectorIndex`)
+
+Para unificar datos tabulares y no estructurados bajo **Agentic SPOT** (véase [09 · Datos No Estructurados y RAG](09-datos-no-estructurados-y-rag.md)), las propiedades de una entidad soportan:
+
+- **`type: "documentRef"`:** declara una referencia tipada hacia documentos externos (contratos PDF, albaranes, tickets) mapeada en `bindings` a su URI o identificador documental.
+- **`vectorIndex`:** bloque declarativo opcional que enlaza la propiedad con su índice vectorial (`indexName`, `embeddingModel`, `dimensions`, `chunkMetadataFields`), imponiendo por validación de esquema dos invariantes de gobierno:
+  1. **`preRetrievalRls: true` (constante obligatoria):** prohíbe indexar o consultar fragmentos vectoriales sin filtrado previo por `tenant_id` y `sensitivity` antes de la recuperación semántica.
+  2. **`purgeOnErasure: true` (por defecto):** acopla el ciclo de vida de los *chunks* vectoriales al protocolo GDPR de la entidad padre (véase [11 · Gobierno Computacional y DAMA-DMBOK2](11-gobierno-computacional-dama.md)).
 
 ---
 
@@ -98,4 +135,4 @@ Cada consulta o mutación emite un registro en `sdl.governance.agent_traces` ali
 ---
 
 ## Siguiente paso
-Continúa con el [Manual de Implementación](03-manual-de-implementacion.md) para desplegar cada capa paso a paso.
+Continúa con el [Manual de Implementación](03-manual-de-implementacion.md) para desplegar cada capa paso a paso, o revisa el [Manual de Gobierno Computacional y DAMA-DMBOK2](11-gobierno-computacional-dama.md).

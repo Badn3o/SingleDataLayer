@@ -9,7 +9,8 @@ export type PrimitiveType =
   | 'number'
   | 'boolean'
   | 'date'
-  | 'timestamp';
+  | 'timestamp'
+  | 'documentRef';
 
 export type SensitivityLevel = 'public' | 'internal' | 'confidential' | 'pii';
 export type MaskingPolicy = 'none' | 'hash' | 'redact' | 'partial';
@@ -87,9 +88,59 @@ export interface ObjectQuery {
     }>;
   };
   orderBy?: Array<{ property: string; direction: 'asc' | 'desc' }>;
-  limit: number; // Server enforces min(limit, MAX_POLICY_LIMIT)
+  limit: number; // Server enforces min(limit, MAX_POLICY_LIMIT) for interactive JSON queries
   snapshotId?: string; // Snapshot Pinning for deterministic reproducibility
   branch?: string;     // Defaults to 'main'; isolated branch for WAP Audit
+}
+
+export type BatchExportFormat =
+  | 'arrow-flight'
+  | 'arrow-ipc-stream'
+  | 'parquet-paged';
+
+export type BatchPiiStrategy = 'enforce-ontology' | 'deterministic-hash';
+
+/**
+ * Governed high-throughput columnar export contract for ML training,
+ * feature engineering, and Data Science workloads. Bypasses the 10,000-row
+ * interactive JSON cap while strictly enforcing Snapshot Pinning, RLS,
+ * server-side PII masking/tokenization, and FinOps byte budgets.
+ */
+export interface BatchExportQuery {
+  objectType: string;
+  properties: string[]; // Validated against ontology whitelist
+  filters?: QueryFilter[];
+  window?: { property: string; from: string; to: string };
+  traverse?: {
+    link: string;
+    targetProperties: string[];
+    maxDepth: 1;
+  };
+  snapshotId: string;   // Mandatory Snapshot Pinning for reproducible ML datasets
+  branch?: string;      // Defaults to 'main'; supports isolated ML sandbox branches
+  format: BatchExportFormat;
+  batchSizeRows?: number; // RecordBatch / page size (e.g. 65536) for backpressure
+  maxBytesScanned: number; // Mandatory FinOps ceiling replacing the 10,000-row cap
+  piiMaskingMode?: BatchPiiStrategy;
+}
+
+export interface BatchExportChunk {
+  chunkIndex: number;
+  rowCount: number;
+  byteLength: number;
+  payload: Uint8Array;
+}
+
+export interface BatchExportStream {
+  exportId: string;
+  objectType: string;
+  snapshotId: string;
+  branch: string;
+  format: BatchExportFormat;
+  piiColumnsMasked: string[];
+  rlsEnforced: boolean;
+  flightEndpoint?: string;
+  chunks: AsyncIterable<BatchExportChunk>;
 }
 
 export interface DataConnector {
@@ -98,4 +149,5 @@ export interface DataConnector {
   health(): Promise<ConnectorHealth>;
   freshness(objectType: string): Promise<ConnectorResult<string | null>>;
   fetch(query: ObjectQuery, ctx: ExecutionContext): Promise<ConnectorResult<ObjectSet>>;
+  exportBatch(query: BatchExportQuery, ctx: ExecutionContext): Promise<ConnectorResult<BatchExportStream>>;
 }

@@ -1,5 +1,5 @@
 {
-  "version": "1.0.0",
+  "version": "1.1.0",
   "objectTypes": {
     "Order": {
       "label": "Pedido",
@@ -8,6 +8,7 @@
       "status": "healthy",
       "freshnessSlaMinutes": 15,
       "primaryKey": "orderId",
+      "temporalMode": "current_state",
       "rlsPolicy": {
         "tenantProperty": "tenantId",
         "required": true
@@ -22,6 +23,10 @@
           "type": "string",
           "sensitivity": "internal"
         },
+        "customerId": {
+          "type": "string",
+          "sensitivity": "internal"
+        },
         "customerEmail": {
           "type": "string",
           "sensitivity": "pii",
@@ -31,6 +36,18 @@
         "totalAmount": {
           "type": "number",
           "sensitivity": "internal"
+        },
+        "contractDocRef": {
+          "type": "documentRef",
+          "sensitivity": "confidential",
+          "vectorIndex": {
+            "indexName": "sdl_order_contracts_v1",
+            "embeddingModel": "text-embedding-3-large",
+            "dimensions": 3072,
+            "chunkMetadataFields": ["tenantId", "orderId", "sensitivity"],
+            "preRetrievalRls": true,
+            "purgeOnErasure": true
+          }
         },
         "updatedAt": {
           "type": "timestamp",
@@ -45,6 +62,7 @@
       "status": "healthy",
       "freshnessSlaMinutes": 30,
       "primaryKey": "shipmentId",
+      "temporalMode": "current_state",
       "rlsPolicy": {
         "tenantProperty": "tenantId",
         "required": true
@@ -67,6 +85,59 @@
           "sensitivity": "internal"
         }
       }
+    },
+    "Customer": {
+      "label": "Cliente (Histórico SCD Tipo 2)",
+      "description": "Entidad maestra de cliente con trazabilidad bitemporal SCD Tipo 2.",
+      "owner": "domain-commerce@enterprise.org",
+      "status": "healthy",
+      "freshnessSlaMinutes": 60,
+      "primaryKey": "customerVersionId",
+      "temporalMode": "scd_type_2",
+      "validFromProperty": "validFrom",
+      "validToProperty": "validTo",
+      "isCurrentProperty": "isCurrent",
+      "rlsPolicy": {
+        "tenantProperty": "tenantId",
+        "required": true
+      },
+      "properties": {
+        "customerVersionId": {
+          "type": "string",
+          "sensitivity": "internal"
+        },
+        "customerId": {
+          "type": "string",
+          "sensitivity": "internal",
+          "standard": { "system": "schema.org", "term": "identifier", "match": "exact" }
+        },
+        "tenantId": {
+          "type": "string",
+          "sensitivity": "internal"
+        },
+        "segment": {
+          "type": "string",
+          "sensitivity": "internal"
+        },
+        "email": {
+          "type": "string",
+          "sensitivity": "pii",
+          "maskingPolicy": "partial",
+          "standard": { "system": "schema.org", "term": "email", "match": "exact" }
+        },
+        "validFrom": {
+          "type": "timestamp",
+          "sensitivity": "internal"
+        },
+        "validTo": {
+          "type": "timestamp",
+          "sensitivity": "internal"
+        },
+        "isCurrent": {
+          "type": "boolean",
+          "sensitivity": "internal"
+        }
+      }
     }
   },
   "links": {
@@ -78,6 +149,15 @@
       "measuredCoverage": 0.994,
       "temporalWindow": "P30D",
       "note": "Medido sobre ventana móvil de 30 días."
+    },
+    "orderOfCustomer": {
+      "source": "Order",
+      "target": "Customer",
+      "cardinality": "N:1",
+      "joinKeys": { "source": "customerId", "target": "customerId" },
+      "measuredCoverage": 0.987,
+      "temporalWindow": "P90D",
+      "note": "Cruce resuelto sobre la versión vigente (isCurrent=true) o as-of validFrom/validTo."
     }
   },
   "bindings": {
@@ -90,8 +170,10 @@
         "columns": {
           "orderId": "order_id",
           "tenantId": "tenant_id",
+          "customerId": "customer_id",
           "customerEmail": "cust_email",
           "totalAmount": "gross_total",
+          "contractDocRef": "contract_doc_uri",
           "updatedAt": "updated_at"
         },
         "unbound": ["taxBreakdown"]
@@ -108,12 +190,30 @@
           "dispatchedAt": "dispatched_at"
         },
         "unbound": []
+      },
+      "Customer": {
+        "catalog": "sdl",
+        "namespace": "commerce",
+        "table": "customers_scd2",
+        "freshnessColumn": "valid_from",
+        "partitionColumns": ["tenant_id", "is_current"],
+        "columns": {
+          "customerVersionId": "customer_version_id",
+          "customerId": "customer_id",
+          "tenantId": "tenant_id",
+          "segment": "segment",
+          "email": "email",
+          "validFrom": "valid_from",
+          "validTo": "valid_to",
+          "isCurrent": "is_current"
+        },
+        "unbound": []
       }
     }
   },
   "semanticViews": {
     "dailyOrdersByTenant": {
-      "description": "Agregación diaria de pedidos e importe bruto por tenant.",
+      "description": "Agregación diaria de pedidos e importe bruto por tenant (vista mono-entidad retrocompatible).",
       "baseObjectType": "Order",
       "owner": "domain-commerce@enterprise.org",
       "grain": ["tenantId", "orderDate"],
@@ -122,6 +222,20 @@
       "metrics": {
         "orderCount": { "fn": "count", "expression": "COUNT(orderId)" },
         "grossRevenue": { "fn": "sum", "expression": "SUM(totalAmount)" }
+      }
+    },
+    "orderFulfillmentSummary": {
+      "description": "Vista semántica multi-entidad que combina pedidos y envíos vía vínculo gobernado.",
+      "sourceObjectTypes": ["Order", "Shipment"],
+      "joinLinks": ["shipmentOfOrder"],
+      "owner": "domain-logistics@enterprise.org",
+      "grain": ["tenantId", "orderDate"],
+      "materialized": false,
+      "refreshSlaMinutes": 30,
+      "metrics": {
+        "orderCount": { "fn": "count_distinct", "expression": "COUNT(DISTINCT Order.orderId)" },
+        "shipmentCount": { "fn": "count_distinct", "expression": "COUNT(DISTINCT Shipment.shipmentId)" },
+        "totalShippedAmount": { "fn": "sum", "expression": "SUM(Order.totalAmount)" }
       }
     }
   }

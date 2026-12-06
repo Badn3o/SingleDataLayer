@@ -1,12 +1,26 @@
 """
-Single Data Layer (SDL) — Verification Test Suite (5 Levels)
+Single Data Layer (SDL) — Verification Test Suite (Engine, ML Batch & MCP JSON-RPC 2.0)
 Author: David Sanz
 """
 
-import unittest
+from datetime import datetime, timezone
+import json
 from pathlib import Path
+import subprocess
+import sys
+import unittest
 
-from poc.sdl_engine import ExecutionContext, ObjectQuery, SDLEngine
+import jsonschema
+
+from poc.mcp_server import SDLMCPServer
+from poc.sdl_engine import (
+    BatchExportQuery,
+    ExecutionContext,
+    ObjectQuery,
+    OntologyValidationError,
+    QuotaExceededError,
+    SDLEngine,
+)
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -22,19 +36,52 @@ class TestSingleDataLayerPoC(unittest.TestCase):
                 {
                     "order_id": "ORD-100",
                     "tenant_id": "tenant-a",
+                    "customer_id": "CUST-01",
                     "cust_email": "alice@example.org",
                     "gross_total": "150.00",
+                    "contract_doc_uri": "s3://sdl-docs/contracts/ord-100.pdf",
                     "updated_at": "2026-12-05T10:00:00Z",
                 },
                 {
                     "order_id": "ORD-200",
                     "tenant_id": "tenant-b",
+                    "customer_id": "CUST-02",
                     "cust_email": "bob@example.org",
                     "gross_total": "220.00",
+                    "contract_doc_uri": "s3://sdl-docs/contracts/ord-200.pdf",
                     "updated_at": "2026-12-05T10:05:00Z",
                 },
             ],
-            shipments=[],
+            shipments=[
+                {
+                    "shipment_id": "SHP-900",
+                    "tenant_id": "tenant-a",
+                    "order_id": "ORD-100",
+                    "dispatched_at": "2026-12-05T10:12:00Z",
+                }
+            ],
+            customers=[
+                {
+                    "customer_version_id": "CV-001",
+                    "customer_id": "CUST-01",
+                    "tenant_id": "tenant-a",
+                    "segment": "enterprise",
+                    "email": "alice@example.org",
+                    "valid_from": "2026-01-01T00:00:00Z",
+                    "valid_to": "9999-12-31T23:59:59Z",
+                    "is_current": "true",
+                }
+            ],
+        )
+        self.mcp_spec = json.loads((ROOT / "schemas" / "mcp-tools.json").read_text(encoding="utf-8"))
+        self.mcp = SDLMCPServer(
+            engine=self.engine,
+            default_context=ExecutionContext(
+                actor_type="agent",
+                actor_id="agent-1",
+                tenant_id="tenant-a",
+            ),
+            reference_time_utc=datetime(2026, 12, 5, 10, 10, 0, tzinfo=timezone.utc),
         )
 
     def test_1_governed_query_rls_and_pii_masking(self) -> None:
@@ -44,6 +91,7 @@ class TestSingleDataLayerPoC(unittest.TestCase):
             ctx,
         )
         self.assertEqual(res["rowCount"], 1)
+        self.assertFalse(res["truncated"])
         self.assertEqual(res["rows"][0]["orderId"], "ORD-100")
         self.assertEqual(res["rows"][0]["customerEmail"], "***REDACTED***")
         self.assertEqual(res["piiColumnsMasked"], ["customerEmail"])
@@ -118,6 +166,355 @@ class TestSingleDataLayerPoC(unittest.TestCase):
             ctx,
         )
         self.assertEqual(res_pinned["sha256"], res_before["sha256"])
+
+    def test_5_mcp_resources_list_and_read_catalog_and_standards(self) -> None:
+        res_list = self.mcp.handle_request({"jsonrpc": "2.0", "id": 1, "method": "resources/list"})
+        self.assertIsNotNone(res_list)
+        uris = [r["uri"] for r in res_list["result"]["resources"]]
+        self.assertEqual(uris, ["ontology://catalog", "ontology://standards"])
+
+        res_cat = self.mcp.handle_request(
+            {"jsonrpc": "2.0", "id": 2, "method": "resources/read", "params": {"uri": "ontology://catalog"}}
+        )
+        catalog_data = json.loads(res_cat["result"]["contents"][0]["text"])
+        self.assertIn("Order", catalog_data["objectTypes"])
+        self.assertIn("Customer", catalog_data["objectTypes"])
+        self.assertIn("semanticViews", catalog_data)
+        # Neutral catalog must not leak physical storage bindings
+        self.assertNotIn("bindings", catalog_data)
+
+        res_std = self.mcp.handle_request(
+            {"jsonrpc": "2.0", "id": 3, "method": "resources/read", "params": {"uri": "ontology://standards"}}
+        )
+        standards_data = json.loads(res_std["result"]["contents"][0]["text"])
+        terms = {entry["term"] for entry in standards_data["standards"]}
+        self.assertTrue({"orderNumber", "email", "identifier"}.issubset(terms))
+
+    def test_6_mcp_tools_list_and_sdl_query_objects_with_auto_snapshot_and_pii_masking(self) -> None:
+        tools_res = self.mcp.handle_request({"jsonrpc": "2.0", "id": 10, "method": "tools/list"})
+        tool_names = [t["name"] for t in tools_res["result"]["tools"]]
+        self.assertEqual(tool_names, ["sdl_query_objects", "sdl_check_freshness"])
+
+        call_res = self.mcp.handle_request(
+            {
+                "jsonrpc": "2.0",
+                "id": 11,
+                "method": "tools/call",
+                "params": {
+                    "name": "sdl_query_objects",
+                    "arguments": {
+                        "objectType": "Shipment",
+                        "properties": ["shipmentId", "orderId"],
+                        "traverse": {
+                            "link": "shipmentOfOrder",
+                            "targetProperties": ["orderId", "customerEmail", "totalAmount"],
+                            "maxDepth": 1,
+                        },
+                        "limit": 10,
+                    },
+                },
+            }
+        )
+        self.assertNotIn("error", call_res)
+        structured = call_res["result"]["structuredContent"]
+
+        # Validate output strictly against schemas/mcp-tools.json outputSchema
+        query_out_schema = self.mcp_spec["tools"][0]["outputSchema"]
+        jsonschema.Draft202012Validator(query_out_schema).validate(structured)
+
+        self.assertEqual(structured["snapshotId"], "snap_001")
+        self.assertEqual(structured["rowCount"], 1)
+        self.assertEqual(structured["rows"][0]["shipmentId"], "SHP-900")
+        # 1-hop traversed target entity must also have PII masked
+        self.assertEqual(structured["rows"][0]["shipmentOfOrder"]["customerEmail"], "***REDACTED***")
+        self.assertIn("shipmentOfOrder.customerEmail", structured["piiColumnsMasked"])
+
+        # Partial masking verification on SCD2 Customer entity
+        cust_res = self.mcp.handle_request(
+            {
+                "jsonrpc": "2.0",
+                "id": 12,
+                "method": "tools/call",
+                "params": {
+                    "name": "sdl_query_objects",
+                    "arguments": {
+                        "objectType": "Customer",
+                        "properties": ["customerId", "email", "segment"],
+                        "limit": 5,
+                    },
+                },
+            }
+        )
+        cust_row = cust_res["result"]["structuredContent"]["rows"][0]
+        self.assertEqual(cust_row["email"], "a***@example.org")
+
+    def test_7_mcp_sdl_check_freshness_healthy_and_scoped_degradation(self) -> None:
+        fresh_ok = self.mcp.handle_request(
+            {
+                "jsonrpc": "2.0",
+                "id": 20,
+                "method": "tools/call",
+                "params": {
+                    "name": "sdl_check_freshness",
+                    "arguments": {"objectType": "Order"},
+                },
+            }
+        )
+        structured_ok = fresh_ok["result"]["structuredContent"]
+        fresh_out_schema = self.mcp_spec["tools"][1]["outputSchema"]
+        jsonschema.Draft202012Validator(fresh_out_schema).validate(structured_ok)
+        self.assertEqual(structured_ok["status"], "healthy")
+        self.assertTrue(structured_ok["withinSla"])
+        self.assertEqual(structured_ok["latestTimestampUtc"], "2026-12-05T10:00:00Z")
+
+        # Advance clock past the 15-minute SLA -> Scoped Fail-Closed marks Order as 'degraded'
+        stale_server = SDLMCPServer(
+            engine=self.engine,
+            reference_time_utc=datetime(2026, 12, 5, 11, 0, 0, tzinfo=timezone.utc),
+        )
+        fresh_stale = stale_server.handle_request(
+            {
+                "jsonrpc": "2.0",
+                "id": 21,
+                "method": "tools/call",
+                "params": {
+                    "name": "sdl_check_freshness",
+                    "arguments": {"objectType": "Order"},
+                },
+            }
+        )
+        structured_stale = fresh_stale["result"]["structuredContent"]
+        self.assertEqual(structured_stale["status"], "degraded")
+        self.assertFalse(structured_stale["withinSla"])
+
+    def test_8_mcp_error_codes_injection_snapshot_method_and_governance_gates(self) -> None:
+        # (a) -32602 Invalid params on SQL injection / unlisted property
+        err_inj = self.mcp.handle_request(
+            {
+                "jsonrpc": "2.0",
+                "id": 30,
+                "method": "tools/call",
+                "params": {
+                    "name": "sdl_query_objects",
+                    "arguments": {
+                        "objectType": "Order",
+                        "properties": ["orderId; DROP TABLE orders--"],
+                        "limit": 10,
+                    },
+                },
+            }
+        )
+        self.assertEqual(err_inj["error"]["code"], -32602)
+
+        # (b) -32004 Snapshot not found or expired
+        err_snap = self.mcp.handle_request(
+            {
+                "jsonrpc": "2.0",
+                "id": 31,
+                "method": "tools/call",
+                "params": {
+                    "name": "sdl_query_objects",
+                    "arguments": {
+                        "objectType": "Order",
+                        "properties": ["orderId"],
+                        "limit": 10,
+                        "snapshotId": "snap_expired_999",
+                    },
+                },
+            }
+        )
+        self.assertEqual(err_snap["error"]["code"], -32004)
+
+        # (c) -32601 Unknown JSON-RPC method
+        err_method = self.mcp.handle_request(
+            {"jsonrpc": "2.0", "id": 32, "method": "sql/executeRaw"}
+        )
+        self.assertEqual(err_method["error"]["code"], -32601)
+
+        # -32700 Parse error on malformed JSON line
+        raw_parse_err = self.mcp.handle_json_line("{malformed_json")
+        self.assertEqual(json.loads(raw_parse_err)["error"]["code"], -32700)
+
+        # -32001 Unauthorized when actor_id is empty
+        err_unauth = self.mcp.handle_request(
+            {
+                "jsonrpc": "2.0",
+                "id": 33,
+                "method": "tools/call",
+                "params": {
+                    "name": "sdl_query_objects",
+                    "arguments": {"objectType": "Order", "limit": 5},
+                },
+            },
+            ctx=ExecutionContext(actor_type="agent", actor_id="", tenant_id="tenant-a"),
+        )
+        self.assertEqual(err_unauth["error"]["code"], -32001)
+
+        # -32002 Forbidden when RLS tenant_id is missing
+        err_forbid = self.mcp.handle_request(
+            {
+                "jsonrpc": "2.0",
+                "id": 34,
+                "method": "tools/call",
+                "params": {
+                    "name": "sdl_query_objects",
+                    "arguments": {"objectType": "Order", "limit": 5},
+                },
+            },
+            ctx=ExecutionContext(actor_type="agent", actor_id="agent-1", tenant_id=""),
+        )
+        self.assertEqual(err_forbid["error"]["code"], -32002)
+
+        # -32003 Quota exceeded when actor exceeds rate limit
+        throttled_mcp = SDLMCPServer(engine=self.engine, max_calls_per_actor=1)
+        first_ok = throttled_mcp.handle_request(
+            {
+                "jsonrpc": "2.0",
+                "id": 35,
+                "method": "tools/call",
+                "params": {"name": "sdl_check_freshness", "arguments": {"objectType": "Order"}},
+            }
+        )
+        self.assertIn("result", first_ok)
+        second_quota = throttled_mcp.handle_request(
+            {
+                "jsonrpc": "2.0",
+                "id": 36,
+                "method": "tools/call",
+                "params": {"name": "sdl_check_freshness", "arguments": {"objectType": "Order"}},
+            }
+        )
+        self.assertEqual(second_quota["error"]["code"], -32003)
+
+        # -32005 Pruning gate rejected on largeTable without window or partition filter
+        self.engine.object_types["Order"]["largeTable"] = True
+        try:
+            err_pruning = self.mcp.handle_request(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 37,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "sdl_query_objects",
+                        "arguments": {
+                            "objectType": "Order",
+                            "properties": ["orderId"],
+                            "limit": 5,
+                        },
+                    },
+                }
+            )
+            self.assertEqual(err_pruning["error"]["code"], -32005)
+        finally:
+            self.engine.object_types["Order"]["largeTable"] = False
+
+    def test_9_mcp_stdio_cli_executable_roundtrip(self) -> None:
+        stdin_lines = "\n".join(
+            [
+                json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize"}),
+                json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+                json.dumps(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 2,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "sdl_query_objects",
+                            "arguments": {
+                                "objectType": "Order",
+                                "properties": ["orderId", "customerEmail"],
+                                "limit": 5,
+                            },
+                        },
+                    }
+                ),
+            ]
+        ) + "\n"
+
+        proc = subprocess.run(
+            [sys.executable, "-m", "poc.mcp_server", "--tenant-id", "tenant-a", "--actor-id", "cli-test"],
+            input=stdin_lines,
+            capture_output=True,
+            text=True,
+            cwd=str(ROOT),
+            check=True,
+        )
+        out_lines = [json.loads(line) for line in proc.stdout.strip().splitlines()]
+        # Notification produces no response; 2 responses expected for id=1 and id=2
+        self.assertEqual(len(out_lines), 2)
+        self.assertEqual(out_lines[0]["id"], 1)
+        self.assertEqual(out_lines[0]["result"]["serverInfo"]["name"], "sdl-governed-mcp-server")
+        self.assertEqual(out_lines[1]["id"], 2)
+        rows = out_lines[1]["result"]["structuredContent"]["rows"]
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["customerEmail"], "***REDACTED***")
+
+    def test_10_ml_batch_export_bypasses_10k_cap_with_snapshot_rls_and_pii_hash(self) -> None:
+        ctx = ExecutionContext(actor_type="human", actor_id="ds-pipeline-1", tenant_id="tenant-a")
+        self.engine.create_wap_branch("sandbox_ml_train")
+        bulk_orders = [
+            {
+                "order_id": f"ORD-ML-{i:05d}",
+                "tenant_id": "tenant-a" if i < 12_500 else "tenant-b",
+                "customer_id": f"CUST-{i % 100:03d}",
+                "cust_email": f"user{i % 100}@example.org",
+                "gross_total": "42.50",
+                "updated_at": "2026-12-05T12:00:00Z",
+            }
+            for i in range(13_000)
+        ]
+        ml_snap = self.engine.write_to_branch("sandbox_ml_train", "Order", bulk_orders)
+
+        # Missing snapshot_id must be rejected
+        with self.assertRaises(OntologyValidationError):
+            self.engine.export_batch(
+                BatchExportQuery(
+                    object_type="Order",
+                    properties=["orderId", "customerEmail"],
+                    snapshot_id="",
+                    branch="sandbox_ml_train",
+                ),
+                ctx,
+            )
+
+        # Valid export streams > 10,000 tenant-a rows (1 initial + 12,500 bulk = 12,501) without truncation
+        stream = self.engine.export_batch(
+            BatchExportQuery(
+                object_type="Order",
+                properties=["orderId", "customerEmail", "totalAmount"],
+                snapshot_id=ml_snap,
+                branch="sandbox_ml_train",
+                batch_size_rows=4_000,
+                max_bytes_scanned=50_000_000,
+                pii_masking_mode="deterministic-hash",
+            ),
+            ctx,
+        )
+        self.assertEqual(stream["snapshotId"], ml_snap)
+        self.assertTrue(stream["rlsEnforced"])
+        self.assertEqual(stream["piiColumnsMasked"], ["customerEmail"])
+
+        chunks = list(stream["chunks"])
+        total_exported = sum(c["rowCount"] for c in chunks)
+        self.assertEqual(total_exported, 12_501)
+        # Verify deterministic HMAC pseudonymization (zero cleartext emails)
+        sample_emails = chunks[0]["columns"]["customerEmail"]
+        self.assertTrue(all(val.startswith("hmac:") and "@" not in val for val in sample_emails))
+
+        # Tight max_bytes_scanned budget must abort with QuotaExceededError
+        tight_stream = self.engine.export_batch(
+            BatchExportQuery(
+                object_type="Order",
+                properties=["orderId", "customerEmail"],
+                snapshot_id=ml_snap,
+                branch="sandbox_ml_train",
+                batch_size_rows=2_000,
+                max_bytes_scanned=512,
+            ),
+            ctx,
+        )
+        with self.assertRaises(QuotaExceededError):
+            list(tight_stream["chunks"])
 
 
 if __name__ == "__main__":

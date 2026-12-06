@@ -2,7 +2,7 @@
 
 > **Superando el modelo Medallion mediante Ontología Neutral, Camino de Consulta Gobernado y Lakehouse Agéntico**
 
-**Autor:** David Sanz · **Licencia / Uso:** Especificación abierta de arquitectura de datos · **Versión:** 2.3
+**Autor:** David Sanz · **Licencia / Uso:** Especificación abierta de arquitectura de datos · **Versión:** 2.4
 
 ---
 
@@ -64,6 +64,7 @@ flowchart LR
 | [`docs/08-migracion-desde-medallion.md`](docs/08-migracion-desde-medallion.md) | **Migración desde Medallion** | Estrategia *Strangler Fig* en 3 fases (envolver, desviar nuevas fuentes, apagar capas redundantes), paridad en sombra y riesgos de transición. |
 | [`docs/09-datos-no-estructurados-y-rag.md`](docs/09-datos-no-estructurados-y-rag.md) | **Multimodalidad y RAG** | Integración de documentos y *embeddings* en la ontología, filtrado RLS/PII *pre-retrieval*, trazabilidad y gestión GDPR. |
 | [`docs/10-modelo-operativo-y-antipatrones.md`](docs/10-modelo-operativo-y-antipatrones.md) | **Modelo Operativo y RACI** | Gobierno federado en Git (`CODEOWNERS`), matriz RACI, catálogo de 5 antipatrones SDL y límites de adopción. |
+| [`docs/11-gobierno-computacional-dama.md`](docs/11-gobierno-computacional-dama.md) | **Gobierno DAMA (Pilar 4)** | Mapeo completo de las 11 áreas DAMA-DMBOK2 a SDL / Agentic SPOT, *Policy-as-Code*, Consejo Federado vs. CI/CD, Sandbox ML y GDPR (*crypto-shredding*). |
 | [`docs/manual-single-data-layer.md`](docs/manual-single-data-layer.md) | **Edición Consolidada** | Documento núcleo unificado para lectura continua o exportación académica. |
 
 ### 2. Contratos, Esquemas, SQL y Ejemplos
@@ -79,7 +80,7 @@ flowchart LR
 | [`sql/01-iceberg-ddl.sql`](sql/01-iceberg-ddl.sql) | DDL Apache Iceberg | Creación de *namespaces*, tablas con *hidden partitioning*, `write.wap.enabled = true` y tabla de trazas `agent_traces`. |
 | [`sql/02-wap-and-maintenance.sql`](sql/02-wap-and-maintenance.sql) | SQL Operativo / WAP | Flujo *Write-Audit-Publish* (`CREATE BRANCH`, `fast_forward`, `cherrypick_snapshot`), *Tags* y procedimientos `CALL sdl.system.*`. |
 | [`sql/03-streaming-cdc-and-bi-views.sql`](sql/03-streaming-cdc-and-bi-views.sql) | SQL CDC y Vistas BI | Tabla Iceberg `merge-on-read` para streaming CDC, rama de cuarentena y proyección `sv_daily_orders_by_tenant`. |
-| [`poc/`](poc/README.md) | PoC Ejecutable (Python) | Implementación de referencia local (`sdl_engine.py` + `test_sdl_poc.py`) con RLS, PII masking, *Snapshot Pinning* y WAP. |
+| [`poc/`](poc/README.md) | PoC Ejecutable (Python) | Implementación local (`sdl_engine.py`, `mcp_server.py`, `test_sdl_poc.py`) con RLS, PII masking, *BatchExport*, *Snapshot Pinning*, WAP y servidor MCP JSON-RPC 2.0. |
 
 ---
 
