@@ -1,0 +1,65 @@
+# Changelog
+
+Todos los cambios relevantes de la especificación **Single Data Layer (SDL)** / **Agentic SPOT** se versionan siguiendo **Semantic Versioning (SemVer)** y etiquetas Git anotadas para facilitar la comparación directa entre versiones.
+
+---
+
+## [v2.4.0] — 2026-12-06
+
+### Añadido
+- **Pilar 4 · Gobierno Computacional DAMA (`docs/11-gobierno-computacional-dama.md`):** Mapeo completo de las 11 áreas de conocimiento **DAMA-DMBOK2** a SDL / Agentic SPOT, Carta de Principios, Catálogo *Policy-as-Code*, Ciclo de Vida Dato+Agente y Cuadro de Mando de KPIs.
+  - Definición explícita de gobierno federado (*CI/CD First, Council by Exception*), *Sandbox* ML sobre ramas aisladas y cumplimiento GDPR Art. 17 (*Bóveda PII + crypto-shredding + purga coordinada RAG*).
+- **Pilar 2 · Modelización Avanzada (`schemas/ontology.schema.json`, `examples/ontology.example.json`, `docs/02-manual-de-diseno.md`):**
+  - Soporte de temporalidad histórica **SCD Tipo 2** y bitemporal (`temporalMode`, `validFromProperty`, `validToProperty`, `isCurrentProperty`).
+  - Vistas semánticas multi-entidad (`sourceObjectTypes` + `joinLinks`) manteniendo retrocompatibilidad con `baseObjectType`.
+  - Propiedades `documentRef` y bloque `vectorIndex` con `preRetrievalRls: true` y `purgeOnErasure` para RAG gobernado.
+- **Pilar 1 · Ingesta Resiliente (`contracts/ingestion-pipeline.ts`, `docs/06-ingesta-y-modelos-de-carga.md`):**
+  - Contrato `WatermarkPolicy` para *late-arriving data* sobre particiones cerradas e invalidación incremental de vistas.
+  - Protocolo `backfill-wap` (`BackfillPolicy`) con `preBackfillTag`, troceo por partición, *throttling* y compactación previa al `fast_forward`.
+- **Pilar 3 · Explotación Masiva ML y Servidor MCP Ejecutable (`contracts/connector.ts`, `docs/07-integracion-bi-y-visualizacion.md`, `poc/mcp_server.py`):**
+  - Contrato `BatchExportQuery` / `exportBatch` (Arrow Flight / Stream gobernado sin el tope de 10.000 filas, con `snapshotId` obligatorio, RLS y HMAC PII).
+  - Servidor **MCP JSON-RPC 2.0 ejecutable** por `stdio` (`python -m poc.mcp_server`) y ampliación de la suite a **10 pruebas unitarias**.
+
+---
+
+## [v2.3.0] — 2026-12-05
+
+### Añadido
+- **Manifiesto Agentic SPOT (`docs/00-manifiesto-agentic-spot.md`):** Definición del paradigma *Single Point of Truth* para humanos, BI y agentes de IA (Estado, Semántica, Gobierno y Fiabilidad), su encaje e invariantes sobre SDL y blindaje frente a SPOF y Data Mesh.
+
+---
+
+## [v2.2.0] — 2026-12-05
+
+### Añadido
+- **Guía de Migración desde Medallion (`docs/08-migracion-desde-medallion.md`):** Estrategia *Strangler Fig* en 3 fases.
+- **Multimodalidad y RAG (`docs/09-datos-no-estructurados-y-rag.md`):** Filtrado RLS/PII *pre-retrieval* y gestión de índices vectoriales.
+- **Modelo Operativo y Antipatrones (`docs/10-modelo-operativo-y-antipatrones.md`):** Gobierno federado en Git (`CODEOWNERS`), matriz RACI y catálogo de antipatrones.
+- **PoC Ejecutable Local (`poc/`):** Motor de referencia en Python (`sdl_engine.py`, `test_sdl_poc.py`) con RLS, enmascaramiento PII, lista blanca anti-inyección, WAP y *Snapshot Pinning*.
+
+---
+
+## [v2.1.0] — 2026-12-05
+
+### Añadido
+- **Manual de Ingesta (`docs/06-ingesta-y-modelos-de-carga.md`):** Cinco modelos de carga sin capas físicas intermedias, `contracts/ingestion-pipeline.ts` y `sql/03-streaming-cdc-and-bi-views.sql`.
+- **Manual de BI y Visualización (`docs/07-integracion-bi-y-visualizacion.md`):** *Headless Semantic Gateway* (Arrow Flight SQL / Postgres Wire), materializaciones selectivas, política *Import/Extract* y `schemas/bi-gateway.json`.
+- **Infografía comparativa (`assets/sdl-linkedin.jpg`).**
+
+---
+
+## [v2.0.0] — 2026-12-05
+
+### Añadido
+- Estructura modular completa de **Single Data Layer (SDL)**:
+  - `docs/01-arquitectura-y-tesis.md` a `docs/05-manual-de-operacion.md` y edición consolidada `docs/manual-single-data-layer.md`.
+  - Esquemas formales `schemas/ontology.schema.json` y `schemas/mcp-tools.json`.
+  - Contratos `contracts/connector.ts`, ejemplo `examples/ontology.example.json` y DDL Apache Iceberg `sql/01-iceberg-ddl.sql`, `sql/02-wap-and-maintenance.sql`.
+
+---
+
+[v2.4.0]: https://github.com/Badn3o/SingleDataLayer/compare/v2.3.0...v2.4.0
+[v2.3.0]: https://github.com/Badn3o/SingleDataLayer/compare/v2.2.0...v2.3.0
+[v2.2.0]: https://github.com/Badn3o/SingleDataLayer/compare/v2.1.0...v2.2.0
+[v2.1.0]: https://github.com/Badn3o/SingleDataLayer/compare/v2.0.0...v2.1.0
+[v2.0.0]: https://github.com/Badn3o/SingleDataLayer/releases/tag/v2.0.0
