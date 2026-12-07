@@ -4,6 +4,18 @@ Todos los cambios relevantes de la especificación **Single Data Layer (SDL)** /
 
 ---
 
+## [v2.5.0] — 2026-12-07
+
+### Añadido
+- **Ontología Visible e Integración con Archify (`docs/12-ontologia-visible-archify.md`):**
+  - Definición de la proyección unidireccional de solo lectura $\Pi_{\text{Archify}}: (\mathcal{O}_{\text{sanitizado}}, \mathcal{M}_{\text{meta}}, \mathcal{C}_{\text{estático}}) \to \text{IR}_{\text{Archify}} \to \text{HTML}$ sin alterar **Agentic SPOT**.
+  - Matriz explícita de **5 escenarios de encaje** (`erd`/`architecture` v1, `lifecycle` v3, `sequence`/`waterfall` de trazas OTel sanitizadas, `pr-pack`/`explainer` en PRs `CODEOWNERS` y *Code Analysis* de fronteras `DataConnector`) y **4 líneas rojas** (prohibido como BI operacional, prohibido exportar filas/PII en HTML, prohibido como segunda fuente de verdad y prohibido como sustituto del *Audit Gate* WAP).
+- **Compilador de Proyección Derivada (`poc/archify_adapter.py`, `poc/test_sdl_poc.py`):**
+  - Generadores `generate_erd_ir()`, `generate_lifecycle_ir()` y `generate_architecture_ir()` desde `examples/ontology.example.json`, validados contra los esquemas reales de Archify (`erd.schema.json` v1, `lifecycle.schema.json` v3, `architecture.schema.json` v1 y `common.schema.json`) y guardia estricta *Zero-PII / Zero-Row*.
+  - Ampliación de la suite del PoC a **13 pruebas unitarias**.
+
+---
+
 ## [v2.4.0] — 2026-12-06
 
 ### Añadido
@@ -58,6 +70,7 @@ Todos los cambios relevantes de la especificación **Single Data Layer (SDL)** /
 
 ---
 
+[v2.5.0]: https://github.com/Badn3o/SingleDataLayer/compare/v2.4.0...v2.5.0
 [v2.4.0]: https://github.com/Badn3o/SingleDataLayer/compare/v2.3.0...v2.4.0
 [v2.3.0]: https://github.com/Badn3o/SingleDataLayer/compare/v2.2.0...v2.3.0
 [v2.2.0]: https://github.com/Badn3o/SingleDataLayer/compare/v2.1.0...v2.2.0

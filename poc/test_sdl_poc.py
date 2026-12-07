@@ -1,17 +1,31 @@
 """
-Single Data Layer (SDL) — Verification Test Suite (Engine, ML Batch & MCP JSON-RPC 2.0)
+Single Data Layer (SDL) — Verification Test Suite (Engine, ML Batch, MCP & Archify IR)
 Author: David Sanz
 """
 
+import copy
 from datetime import datetime, timezone
+import hashlib
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 import unittest
 
 import jsonschema
 
+from poc.archify_adapter import (
+    ArchifyProjectionError,
+    _validate_structural_fallback,
+    assert_zero_pii_or_row_leaks,
+    discover_archify_schemas_dir,
+    generate_architecture_ir,
+    generate_erd_ir,
+    generate_lifecycle_ir,
+    load_validated_ontology,
+    validate_archify_ir,
+)
 from poc.mcp_server import SDLMCPServer
 from poc.sdl_engine import (
     BatchExportQuery,
@@ -515,6 +529,146 @@ class TestSingleDataLayerPoC(unittest.TestCase):
         )
         with self.assertRaises(QuotaExceededError):
             list(tight_stream["chunks"])
+
+    def test_11_archify_erd_ir_schema_validation_fk_refs_and_governance_metadata(self) -> None:
+        erd_ir = generate_erd_ir(ROOT / "examples" / "ontology.example.json")
+        erd_ir_repeat = generate_erd_ir()
+
+        # Deterministic projection invariant (identical SHA-256 across invocations)
+        hash_a = hashlib.sha256(json.dumps(erd_ir, sort_keys=True).encode("utf-8")).hexdigest()
+        hash_b = hashlib.sha256(json.dumps(erd_ir_repeat, sort_keys=True).encode("utf-8")).hexdigest()
+        self.assertEqual(hash_a, hash_b)
+
+        self.assertEqual(erd_ir["schema_version"], 1)
+        self.assertEqual(erd_ir["diagram_type"], "erd")
+
+        entities_by_id = {ent["id"]: ent for ent in erd_ir["entities"]}
+        self.assertEqual(set(entities_by_id.keys()), {"Order", "Shipment", "Customer"})
+
+        # Verify FK attributes carry mandatory Entity.attr references (erd.schema.json conditional)
+        fk_refs_found: dict[str, str] = {}
+        attr_types_by_fqn: dict[str, str] = {}
+        for ent_id, ent in entities_by_id.items():
+            for attr in ent["attributes"]:
+                fqn = f"{ent_id}.{attr['name']}"
+                attr_types_by_fqn[fqn] = attr["type"]
+                key = attr.get("key")
+                is_fk = key == "fk" or (isinstance(key, list) and "fk" in key)
+                if is_fk:
+                    self.assertIn("references", attr)
+                    self.assertRegex(attr["references"], r"^[^.]+\.[^.]+$")
+                    fk_refs_found[fqn] = attr["references"]
+
+        self.assertEqual(fk_refs_found["Order.customerId"], "Customer.customerId")
+        self.assertEqual(fk_refs_found["Shipment.orderId"], "Order.orderId")
+
+        # Verify governance annotations (PII masking, RAG preRetrievalRls, SCD2) in attribute metadata
+        self.assertIn("PII:redact", attr_types_by_fqn["Order.customerEmail"])
+        self.assertIn("PII:partial", attr_types_by_fqn["Customer.email"])
+        self.assertIn("RAG:preRLS", attr_types_by_fqn["Order.contractDocRef"])
+        self.assertIn("SCD2", attr_types_by_fqn["Customer.validFrom"])
+
+        # Verify relationships preserve empirical coverage & non-identifying dashed invariant
+        rels_by_id = {rel["id"]: rel for rel in erd_ir["relationships"]}
+        self.assertIn("shipmentOfOrder", rels_by_id)
+        self.assertIn("orderOfCustomer", rels_by_id)
+        self.assertIn("99.4%", rels_by_id["shipmentOfOrder"]["label"])
+        self.assertIn("98.7%", rels_by_id["orderOfCustomer"]["label"])
+        for rel in erd_ir["relationships"]:
+            if rel.get("identifying") is False:
+                self.assertEqual(rel.get("variant"), "dashed")
+
+        # Validate against real Archify schemas if scratch/archify is present, plus structural fallback
+        schemas_dir = discover_archify_schemas_dir()
+        validated_with_real_schemas = validate_archify_ir(erd_ir, schemas_dir=schemas_dir)
+        if schemas_dir is not None:
+            self.assertTrue(validated_with_real_schemas)
+        _validate_structural_fallback(erd_ir)
+
+    def test_12_archify_lifecycle_v3_and_architecture_ir_validation(self) -> None:
+        lifecycle_ir = generate_lifecycle_ir(ROOT / "examples" / "ontology.example.json")
+        self.assertEqual(lifecycle_ir["schema_version"], 3)
+        self.assertEqual(lifecycle_ir["diagram_type"], "lifecycle")
+        self.assertRegex(lifecycle_ir["meta"]["output"], r"^[^/\\]+\.html$")
+
+        main_path = lifecycle_ir["mainPath"]
+        self.assertGreaterEqual(len(main_path), 2)
+        state_ids = {st["id"] for st in lifecycle_ir["states"]}
+        self.assertTrue(
+            {
+                "ingest_staging",
+                "schema_contract_gate",
+                "fast_forward_main",
+                "healthy",
+                "degraded",
+                "deprecated",
+                "quarantine_branch",
+                "dlq_rejected",
+            }.issubset(state_ids)
+        )
+
+        # Every consecutive mainPath pair must have an explicit transition
+        edge_pairs = {(tr["from"], tr["to"]) for tr in lifecycle_ir["transitions"]}
+        for idx in range(len(main_path) - 1):
+            self.assertIn((main_path[idx], main_path[idx + 1]), edge_pairs)
+
+        arch_ir = generate_architecture_ir(ROOT / "examples" / "ontology.example.json")
+        self.assertEqual(arch_ir["schema_version"], 1)
+        self.assertEqual(arch_ir["diagram_type"], "architecture")
+        self.assertEqual(arch_ir["layout"], {"mode": "auto"})
+
+        schemas_dir = discover_archify_schemas_dir()
+        lc_real = validate_archify_ir(lifecycle_ir, schemas_dir=schemas_dir)
+        ar_real = validate_archify_ir(arch_ir, schemas_dir=schemas_dir)
+        if schemas_dir is not None:
+            self.assertTrue(lc_real)
+            self.assertTrue(ar_real)
+        _validate_structural_fallback(lifecycle_ir)
+        _validate_structural_fallback(arch_ir)
+
+    def test_13_archify_zero_pii_guardrail_and_cli_execution(self) -> None:
+        seeded_business_and_pii_literals = [
+            "alice@example.org",
+            "bob@example.org",
+            "ORD-100",
+            "ORD-200",
+            "SHP-900",
+            "CUST-01",
+            "CUST-02",
+            "CV-001",
+            "tenant-a",
+            "tenant-b",
+            "150.00",
+            "220.00",
+            "s3://sdl-docs/contracts/ord-100.pdf",
+            "s3://sdl-docs/contracts/ord-200.pdf",
+        ]
+
+        for ir_doc in (generate_erd_ir(), generate_lifecycle_ir(), generate_architecture_ir()):
+            assert_zero_pii_or_row_leaks(ir_doc, forbidden_literals=seeded_business_and_pii_literals)
+            serialized = json.dumps(ir_doc, ensure_ascii=False)
+            self.assertIsNone(re.search(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}", serialized))
+
+        # Guardrail must reject PII email injection, storage row URIs, and raw row snapshots
+        contaminated = copy.deepcopy(generate_erd_ir())
+        contaminated["cards"][0]["items"].append("Sample row: alice@example.org")
+        with self.assertRaises(ArchifyProjectionError):
+            assert_zero_pii_or_row_leaks(contaminated)
+
+        with self.assertRaises(ArchifyProjectionError):
+            load_validated_ontology({"rows": [{"order_id": "ORD-100"}]})
+
+        # Verify standalone CLI compiles valid ERD JSON to stdout
+        proc = subprocess.run(
+            [sys.executable, "-m", "poc.archify_adapter", "--diagram", "erd"],
+            capture_output=True,
+            text=True,
+            cwd=str(ROOT),
+            check=True,
+        )
+        cli_ir = json.loads(proc.stdout)
+        self.assertEqual(cli_ir["diagram_type"], "erd")
+        self.assertEqual(cli_ir["schema_version"], 1)
 
 
 if __name__ == "__main__":
