@@ -4,6 +4,24 @@ Todos los cambios relevantes de la especificación **Single Data Layer (SDL)** /
 
 ---
 
+## [v2.6.0] — 2026-12-08
+
+### Añadido
+- **Licencia Open-Source Explícita (`LICENSE`):** Publicación formal bajo **MIT License**.
+- **Validador Imperativo de Invariantes Cruzados y Estándares GS1 (`poc/sdl_engine.py`, `schemas/ontology.schema.json`):**
+  - `validate_ontology_invariants()`: verificación referencial estricta de `primaryKey`, `rlsPolicy.tenantProperty`, bloques funcionales `groups`, propiedades temporales SCD2, igualdad de tipos en `links` (`LINK_TYPE_MISMATCH`), partición exhaustiva `columns` $\oplus$ `unbound` (`UNBOUND_PROPERTY` / `UNBOUND_CONFLICT`) y referencias de `semanticViews`.
+  - `validate_gs1_identifier()`: validación matemática módulo-10 (`GTIN-8/12/13/14`, `GLN-13`, `SSCC-18`) integrada en la puerta de auditoría WAP (`audit_and_fast_forward`).
+- **Explorador Visual Interactivo `file://` Zero-Server — *Etapa Temprana / Alpha Experimental* (`poc/ontology_explorer.py`, `docs/13-explorador-operativo-e-inspector.md`):**
+  - Primera iteración experimental (**etapa muy temprana / *Alpha***) del compilador en Python `stdlib` (cero `npm`, cero CDNs externos, CSP `default-src 'none'`) con grafo interactivo básico, filtro por `groups`/`status`, buscador, conmutador **Lente Negocio vs. Lente Gobernanza**, verificador GS1 y simulador estático de políticas RLS/PII/Pruning con **cero filas y cero bindings físicos**.
+- **Inspector y Simulador CLI *In-Process* (`poc/inspector.py`) y Pipeline CI (`.github/workflows/ci.yml`):**
+  - Comandos sin sockets de red (`validate`, `simulate`, `export-html`) y puertas automatizadas *Zero-Binding*, *Zero-Socket* (AST) y *Zero-Leak* en `poc/test_sdl_poc.py`.
+
+### Corregido / Seguridad
+- **Ocultación por defecto de *bindings* físicos en Archify (`poc/archify_adapter.py`):** `redact_physical_bindings=True` activo por defecto evita exponer `catalog.namespace.table` o `namespace` físico en diagramas públicos, y `assert_zero_pii_or_row_leaks()` bloquea activamente cualquier token físico de `bindings`.
+- **Alineación de `examples/ontology.example.json` (`v1.2.0`):** declaración explícita de `Order.taxBreakdown` (coherente con `unbound`), `Shipment.packageGtin` (`GS1:GTIN`) y bloques `groups`.
+
+---
+
 ## [v2.5.0] — 2026-12-07
 
 ### Añadido

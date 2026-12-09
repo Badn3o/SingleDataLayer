@@ -1,9 +1,20 @@
 {
-  "version": "1.1.0",
+  "version": "1.2.0",
+  "groups": {
+    "commercial": {
+      "label": "Núcleo Comercial",
+      "description": "Entidades maestras y transaccionales de clientes y pedidos."
+    },
+    "fulfillment": {
+      "label": "Ejecución Logística",
+      "description": "Expediciones físicas y trazabilidad estándar GS1."
+    }
+  },
   "objectTypes": {
     "Order": {
       "label": "Pedido",
       "description": "Orden de compra confirmada en el canal comercial.",
+      "group": "commercial",
       "owner": "domain-commerce@enterprise.org",
       "status": "healthy",
       "freshnessSlaMinutes": 15,
@@ -37,6 +48,10 @@
           "type": "number",
           "sensitivity": "internal"
         },
+        "taxBreakdown": {
+          "type": "number",
+          "sensitivity": "internal"
+        },
         "contractDocRef": {
           "type": "documentRef",
           "sensitivity": "confidential",
@@ -58,6 +73,7 @@
     "Shipment": {
       "label": "Envío",
       "description": "Expedición logística asociada a uno o varios pedidos.",
+      "group": "fulfillment",
       "owner": "domain-logistics@enterprise.org",
       "status": "healthy",
       "freshnessSlaMinutes": 30,
@@ -80,6 +96,11 @@
           "type": "string",
           "sensitivity": "internal"
         },
+        "packageGtin": {
+          "type": "string",
+          "sensitivity": "internal",
+          "standard": { "system": "GS1", "term": "GTIN", "match": "exact" }
+        },
         "dispatchedAt": {
           "type": "timestamp",
           "sensitivity": "internal"
@@ -89,6 +110,7 @@
     "Customer": {
       "label": "Cliente (Histórico SCD Tipo 2)",
       "description": "Entidad maestra de cliente con trazabilidad bitemporal SCD Tipo 2.",
+      "group": "commercial",
       "owner": "domain-commerce@enterprise.org",
       "status": "healthy",
       "freshnessSlaMinutes": 60,
@@ -187,6 +209,7 @@
           "shipmentId": "shipment_id",
           "tenantId": "tenant_id",
           "orderId": "order_id",
+          "packageGtin": "package_gtin",
           "dispatchedAt": "dispatched_at"
         },
         "unbound": []

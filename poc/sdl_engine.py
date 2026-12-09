@@ -82,6 +82,268 @@ class BatchExportQuery:
     pii_masking_mode: str = "enforce-ontology"  # 'enforce-ontology' | 'deterministic-hash'
 
 
+@dataclass(frozen=True)
+class OntologyInvariantIssue:
+    code: str
+    path: str
+    message: str
+
+
+_GS1_ALLOWED_LENGTHS: dict[str, set[int]] = {
+    "GTIN": {8, 12, 13, 14},
+    "GLN": {13},
+    "SSCC": {18},
+}
+
+
+def validate_gs1_identifier(value: str, term: str = "GTIN") -> bool:
+    """
+    Validates GS1 Modulo-10 check digit (alternating weights 3 and 1 from right,
+    excluding the trailing check digit) and canonical length for GTIN, GLN, or SSCC.
+    """
+    if not isinstance(value, str):
+        return False
+    digits = value.strip()
+    if not digits.isdigit():
+        return False
+    normalized_term = term.strip().upper()
+    allowed_lengths = _GS1_ALLOWED_LENGTHS.get(normalized_term)
+    if allowed_lengths is not None and len(digits) not in allowed_lengths:
+        return False
+    if len(digits) < 8:
+        return False
+
+    body = digits[:-1]
+    expected_check_digit = int(digits[-1])
+    weighted_sum = 0
+    for idx, ch in enumerate(reversed(body)):
+        weight = 3 if idx % 2 == 0 else 1
+        weighted_sum += int(ch) * weight
+    computed_check_digit = (10 - (weighted_sum % 10)) % 10
+    return computed_check_digit == expected_check_digit
+
+
+def validate_ontology_invariants(ontology: dict[str, Any]) -> list[OntologyInvariantIssue]:
+    """
+    Imperative cross-reference validator complementing schemas/ontology.schema.json.
+    Verifies referential integrity across objectTypes, groups, links, bindings
+    (strict columns XOR unbound completeness), SCD2 temporal properties, and semanticViews.
+    """
+    issues: list[OntologyInvariantIssue] = []
+    object_types: dict[str, Any] = ontology.get("objectTypes", {})
+    groups: dict[str, Any] = ontology.get("groups", {})
+    links: dict[str, Any] = ontology.get("links", {})
+    bindings: dict[str, Any] = ontology.get("bindings", {})
+    semantic_views: dict[str, Any] = ontology.get("semanticViews", {})
+
+    for obj_name, obj_def in object_types.items():
+        props: dict[str, Any] = obj_def.get("properties", {})
+        pk = obj_def.get("primaryKey")
+        if pk not in props:
+            issues.append(
+                OntologyInvariantIssue(
+                    code="UNKNOWN_PRIMARY_KEY",
+                    path=f"objectTypes.{obj_name}.primaryKey",
+                    message=f"primaryKey '{pk}' is not declared in {obj_name}.properties",
+                )
+            )
+
+        grp = obj_def.get("group")
+        if grp is not None and groups and grp not in groups:
+            issues.append(
+                OntologyInvariantIssue(
+                    code="UNKNOWN_GROUP",
+                    path=f"objectTypes.{obj_name}.group",
+                    message=f"group '{grp}' is not declared in top-level groups",
+                )
+            )
+
+        rls = obj_def.get("rlsPolicy")
+        if isinstance(rls, dict):
+            tenant_prop = rls.get("tenantProperty")
+            if tenant_prop not in props:
+                issues.append(
+                    OntologyInvariantIssue(
+                        code="UNKNOWN_RLS_PROPERTY",
+                        path=f"objectTypes.{obj_name}.rlsPolicy.tenantProperty",
+                        message=f"RLS tenantProperty '{tenant_prop}' is not declared in {obj_name}.properties",
+                    )
+                )
+
+        temporal_mode = obj_def.get("temporalMode", "current_state")
+        if temporal_mode in ("scd_type_2", "bitemporal"):
+            for field_name in ("validFromProperty", "validToProperty"):
+                t_prop = obj_def.get(field_name)
+                if t_prop not in props:
+                    issues.append(
+                        OntologyInvariantIssue(
+                            code="INVALID_SCD2_PROPERTY",
+                            path=f"objectTypes.{obj_name}.{field_name}",
+                            message=f"{field_name} '{t_prop}' is not declared in {obj_name}.properties",
+                        )
+                    )
+                elif props[t_prop].get("type") not in ("date", "timestamp"):
+                    issues.append(
+                        OntologyInvariantIssue(
+                            code="INVALID_SCD2_PROPERTY",
+                            path=f"objectTypes.{obj_name}.{field_name}",
+                            message=f"{field_name} '{t_prop}' must have type 'date' or 'timestamp'",
+                        )
+                    )
+            is_curr = obj_def.get("isCurrentProperty")
+            if is_curr is not None:
+                if is_curr not in props:
+                    issues.append(
+                        OntologyInvariantIssue(
+                            code="INVALID_SCD2_PROPERTY",
+                            path=f"objectTypes.{obj_name}.isCurrentProperty",
+                            message=f"isCurrentProperty '{is_curr}' is not declared in {obj_name}.properties",
+                        )
+                    )
+                elif props[is_curr].get("type") != "boolean":
+                    issues.append(
+                        OntologyInvariantIssue(
+                            code="INVALID_SCD2_PROPERTY",
+                            path=f"objectTypes.{obj_name}.isCurrentProperty",
+                            message=f"isCurrentProperty '{is_curr}' must have type 'boolean'",
+                        )
+                    )
+
+    for link_name, link_def in links.items():
+        src_name = link_def.get("source")
+        tgt_name = link_def.get("target")
+        if src_name not in object_types:
+            issues.append(
+                OntologyInvariantIssue(
+                    code="UNKNOWN_LINK_ENDPOINT",
+                    path=f"links.{link_name}.source",
+                    message=f"Link '{link_name}' references unknown source objectType '{src_name}'",
+                )
+            )
+            continue
+        if tgt_name not in object_types:
+            issues.append(
+                OntologyInvariantIssue(
+                    code="UNKNOWN_LINK_ENDPOINT",
+                    path=f"links.{link_name}.target",
+                    message=f"Link '{link_name}' references unknown target objectType '{tgt_name}'",
+                )
+            )
+            continue
+
+        src_props = object_types[src_name]["properties"]
+        tgt_props = object_types[tgt_name]["properties"]
+        src_key = link_def["joinKeys"]["source"]
+        tgt_key = link_def["joinKeys"]["target"]
+
+        if src_key not in src_props:
+            issues.append(
+                OntologyInvariantIssue(
+                    code="UNKNOWN_LINK_PROPERTY",
+                    path=f"links.{link_name}.joinKeys.source",
+                    message=f"Link '{link_name}' source key '{src_key}' not in {src_name}.properties",
+                )
+            )
+        if tgt_key not in tgt_props:
+            issues.append(
+                OntologyInvariantIssue(
+                    code="UNKNOWN_LINK_PROPERTY",
+                    path=f"links.{link_name}.joinKeys.target",
+                    message=f"Link '{link_name}' target key '{tgt_key}' not in {tgt_name}.properties",
+                )
+            )
+        if src_key in src_props and tgt_key in tgt_props:
+            if src_props[src_key]["type"] != tgt_props[tgt_key]["type"]:
+                issues.append(
+                    OntologyInvariantIssue(
+                        code="LINK_TYPE_MISMATCH",
+                        path=f"links.{link_name}.joinKeys",
+                        message=(
+                            f"Link '{link_name}' joins incompatible types: "
+                            f"{src_name}.{src_key} ({src_props[src_key]['type']}) != "
+                            f"{tgt_name}.{tgt_key} ({tgt_props[tgt_key]['type']})"
+                        ),
+                    )
+                )
+
+    for env_name, env_bindings in bindings.items():
+        if not isinstance(env_bindings, dict):
+            continue
+        for obj_name, bind_def in env_bindings.items():
+            if obj_name not in object_types:
+                issues.append(
+                    OntologyInvariantIssue(
+                        code="UNKNOWN_BINDING_ENTITY",
+                        path=f"bindings.{env_name}.{obj_name}",
+                        message=f"Binding references unknown objectType '{obj_name}'",
+                    )
+                )
+                continue
+            declared_props = set(object_types[obj_name]["properties"].keys())
+            mapped_props = set(bind_def.get("columns", {}).keys())
+            unbound_props = set(bind_def.get("unbound", []))
+
+            for unknown_col in sorted(mapped_props - declared_props):
+                issues.append(
+                    OntologyInvariantIssue(
+                        code="UNKNOWN_BINDING_PROPERTY",
+                        path=f"bindings.{env_name}.{obj_name}.columns.{unknown_col}",
+                        message=f"Binding column '{unknown_col}' is not declared in {obj_name}.properties",
+                    )
+                )
+            for unknown_unb in sorted(unbound_props - declared_props):
+                issues.append(
+                    OntologyInvariantIssue(
+                        code="UNKNOWN_UNBOUND_PROPERTY",
+                        path=f"bindings.{env_name}.{obj_name}.unbound",
+                        message=f"Unbound property '{unknown_unb}' is not declared in {obj_name}.properties",
+                    )
+                )
+            for conflict_prop in sorted(mapped_props & unbound_props):
+                issues.append(
+                    OntologyInvariantIssue(
+                        code="UNBOUND_CONFLICT",
+                        path=f"bindings.{env_name}.{obj_name}",
+                        message=f"Property '{conflict_prop}' cannot be both bound in columns and listed in unbound",
+                    )
+                )
+            for missing_prop in sorted(declared_props - (mapped_props | unbound_props)):
+                issues.append(
+                    OntologyInvariantIssue(
+                        code="UNBOUND_PROPERTY",
+                        path=f"bindings.{env_name}.{obj_name}",
+                        message=(
+                            f"Property '{missing_prop}' in {obj_name} is neither bound in columns "
+                            f"nor explicitly listed in unbound"
+                        ),
+                    )
+                )
+
+    for sv_name, sv_def in semantic_views.items():
+        base_obj = sv_def.get("baseObjectType")
+        src_objs = sv_def.get("sourceObjectTypes") or ([base_obj] if base_obj else [])
+        for src_obj in src_objs:
+            if src_obj not in object_types:
+                issues.append(
+                    OntologyInvariantIssue(
+                        code="UNKNOWN_VIEW_SOURCE",
+                        path=f"semanticViews.{sv_name}",
+                        message=f"Semantic view '{sv_name}' references unknown objectType '{src_obj}'",
+                    )
+                )
+        for jlink in sv_def.get("joinLinks", []):
+            if jlink not in links:
+                issues.append(
+                    OntologyInvariantIssue(
+                        code="UNKNOWN_VIEW_LINK",
+                        path=f"semanticViews.{sv_name}.joinLinks",
+                        message=f"Semantic view '{sv_name}' references unknown link '{jlink}'",
+                    )
+                )
+
+    return issues
+
+
 class SDLEngine:
     MAX_POLICY_LIMIT = 10_000
     _HMAC_PII_SALT = b"sdl-governed-pseudonymization-v1"
@@ -90,6 +352,10 @@ class SDLEngine:
         self.ontology = json.loads(ontology_path.read_text(encoding="utf-8"))
         schema = json.loads(schema_path.read_text(encoding="utf-8"))
         jsonschema.Draft202012Validator(schema).validate(self.ontology)
+        invariant_issues = validate_ontology_invariants(self.ontology)
+        if invariant_issues:
+            summary = "; ".join(f"[{iss.code}] {iss.path}: {iss.message}" for iss in invariant_issues)
+            raise OntologyValidationError(f"Ontology cross-reference invariant failure: {summary}")
 
         self._compile_mappings()
         self.conn = sqlite3.connect(":memory:")
@@ -144,11 +410,21 @@ class SDLEngine:
         return new_snap
 
     def audit_and_fast_forward(self, branch_name: str, object_type: str) -> tuple[bool, str]:
-        """Audit Gate: enforces primaryKey uniqueness and non-null PK before fast-forward."""
+        """Audit Gate: enforces non-null/unique PK and GS1 Modulo-10 standards before fast-forward."""
         head_snap = self.branches[branch_name][-1]
         rows = self.snapshots[head_snap].get(object_type, [])
-        pk_logical = self.object_types[object_type]["primaryKey"]
-        pk_col = self.bindings[object_type]["columns"][pk_logical]
+        obj_def = self.object_types[object_type]
+        pk_logical = obj_def["primaryKey"]
+        col_map = self.bindings[object_type]["columns"]
+        pk_col = col_map[pk_logical]
+
+        gs1_checks: list[tuple[str, str, str]] = []
+        for prop_name, prop_def in obj_def["properties"].items():
+            std = prop_def.get("standard")
+            if isinstance(std, dict) and std.get("system") == "GS1" and prop_name in col_map:
+                term = str(std.get("term", "")).strip().upper()
+                if term in _GS1_ALLOWED_LENGTHS:
+                    gs1_checks.append((prop_name, col_map[prop_name], term))
 
         seen: set[Any] = set()
         for row in rows:
@@ -158,6 +434,12 @@ class SDLEngine:
             if pk_val in seen:
                 return False, f"AUDIT_FAILED: DUPLICATE_PRIMARY_KEY ({pk_val})"
             seen.add(pk_val)
+
+            for prop_name, phys_col, gs1_term in gs1_checks:
+                raw_gs1 = row.get(phys_col)
+                if raw_gs1 is not None and str(raw_gs1).strip() != "":
+                    if not validate_gs1_identifier(str(raw_gs1), gs1_term):
+                        return False, f"AUDIT_FAILED: INVALID_GS1_{gs1_term} ({prop_name}={raw_gs1})"
 
         # Atomic fast-forward (metadata-only pointer advance)
         self.branches["main"].append(head_snap)

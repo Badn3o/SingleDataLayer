@@ -45,3 +45,16 @@ python -m poc.archify_adapter --diagram erd
 python -m poc.archify_adapter --diagram lifecycle
 python -m poc.archify_adapter --diagram all --out-dir build/archify-ir
 ```
+
+## Inspector CLI *In-Process* y Explorador Interactivo `file://` (v2.6 · Visualizador en etapa temprana / Alpha)
+
+> **Nota sobre estado de madurez:** El visualizador HTML interactivo (`poc/ontology_explorer.py`) se publica en **etapa muy temprana (*Alpha* experimental)** como prototipo funcional de exploración local sin red; la interfaz gráfica y el layout del grafo evolucionarán en próximas versiones.
+
+Desde la raíz del repositorio (cero servidores HTTP, cero dependencias `npm`):
+
+```bash
+python -m poc.inspector validate
+python -m poc.inspector simulate --entity Order --actor-id agent-demo --tenant-id tenant-sim
+python -m poc.inspector export-html --output build/sdl-ontology-explorer.html
+```
+

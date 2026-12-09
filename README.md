@@ -2,7 +2,7 @@
 
 > **Superando el modelo Medallion mediante Ontología Neutral, Camino de Consulta Gobernado y Lakehouse Agéntico**
 
-**Autor:** David Sanz · **Licencia / Uso:** Especificación abierta de arquitectura de datos · **Versión:** 2.5
+**Autor:** David Sanz · **Licencia:** [MIT](LICENSE) · **Versión:** 2.6.0
 
 ---
 
@@ -66,6 +66,7 @@ flowchart LR
 | [`docs/10-modelo-operativo-y-antipatrones.md`](docs/10-modelo-operativo-y-antipatrones.md) | **Modelo Operativo y RACI** | Gobierno federado en Git (`CODEOWNERS`), matriz RACI, catálogo de 5 antipatrones SDL y límites de adopción. |
 | [`docs/11-gobierno-computacional-dama.md`](docs/11-gobierno-computacional-dama.md) | **Gobierno DAMA (Pilar 4)** | Mapeo completo de las 11 áreas DAMA-DMBOK2 a SDL / Agentic SPOT, *Policy-as-Code*, Consejo Federado vs. CI/CD, Sandbox ML y GDPR (*crypto-shredding*). |
 | [`docs/12-ontologia-visible-archify.md`](docs/12-ontologia-visible-archify.md) | **Ontología Visible (Archify)** | Proyección derivada de solo lectura hacia Archify IR (`erd`, `lifecycle`, `architecture`, `sequence`/`waterfall`, *Explainers*, PR diffs y *Code Analysis*), escenarios de encaje y líneas rojas *Zero-PII*. |
+| [`docs/13-explorador-operativo-e-inspector.md`](docs/13-explorador-operativo-e-inspector.md) | **Explorer `file://` *(Alpha)* e Inspector CLI** | Explorador interactivo autocontenido en **etapa temprana (*Alpha* experimental)** (`file://`, doble lente Negocio/Gobernanza, cero `npm`, cero sockets), Inspector CLI *in-process*, invariantes referenciales cruzados y validación GS1 módulo-10. |
 | [`docs/manual-single-data-layer.md`](docs/manual-single-data-layer.md) | **Edición Consolidada** | Documento núcleo unificado para lectura continua o exportación académica. |
 
 ### 2. Contratos, Esquemas, SQL y Ejemplos

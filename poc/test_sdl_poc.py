@@ -3,6 +3,7 @@ Single Data Layer (SDL) — Verification Test Suite (Engine, ML Batch, MCP & Arc
 Author: David Sanz
 """
 
+import ast
 import copy
 from datetime import datetime, timezone
 import hashlib
@@ -11,6 +12,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import tempfile
 import unittest
 
 import jsonschema
@@ -20,6 +22,7 @@ from poc.archify_adapter import (
     _validate_structural_fallback,
     assert_zero_pii_or_row_leaks,
     discover_archify_schemas_dir,
+    extract_physical_binding_tokens,
     generate_architecture_ir,
     generate_erd_ir,
     generate_lifecycle_ir,
@@ -27,6 +30,7 @@ from poc.archify_adapter import (
     validate_archify_ir,
 )
 from poc.mcp_server import SDLMCPServer
+from poc.ontology_explorer import generate_explorer_html
 from poc.sdl_engine import (
     BatchExportQuery,
     ExecutionContext,
@@ -34,6 +38,8 @@ from poc.sdl_engine import (
     OntologyValidationError,
     QuotaExceededError,
     SDLEngine,
+    validate_gs1_identifier,
+    validate_ontology_invariants,
 )
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -97,6 +103,9 @@ class TestSingleDataLayerPoC(unittest.TestCase):
             ),
             reference_time_utc=datetime(2026, 12, 5, 10, 10, 0, tzinfo=timezone.utc),
         )
+
+    def tearDown(self) -> None:
+        self.engine.conn.close()
 
     def test_1_governed_query_rls_and_pii_masking(self) -> None:
         ctx = ExecutionContext(actor_type="agent", actor_id="agent-1", tenant_id="tenant-a")
@@ -669,6 +678,240 @@ class TestSingleDataLayerPoC(unittest.TestCase):
         cli_ir = json.loads(proc.stdout)
         self.assertEqual(cli_ir["diagram_type"], "erd")
         self.assertEqual(cli_ir["schema_version"], 1)
+
+    def test_14_imperative_ontology_invariants_catch_cross_reference_errors(self) -> None:
+        base = json.loads((ROOT / "examples" / "ontology.example.json").read_text(encoding="utf-8"))
+        self.assertEqual(validate_ontology_invariants(base), [])
+
+        # 1. Link type mismatch
+        bad_link = copy.deepcopy(base)
+        bad_link["objectTypes"]["Shipment"]["properties"]["orderId"]["type"] = "integer"
+        codes = {i.code for i in validate_ontology_invariants(bad_link)}
+        self.assertIn("LINK_TYPE_MISMATCH", codes)
+
+        # 2. Unbound property missing from both columns and unbound
+        bad_unbound = copy.deepcopy(base)
+        bad_unbound["bindings"]["iceberg-prod"]["Order"]["unbound"] = []
+        codes = {i.code for i in validate_ontology_invariants(bad_unbound)}
+        self.assertIn("UNBOUND_PROPERTY", codes)
+
+        # 3. Conflict: property simultaneously in columns and unbound
+        bad_conflict = copy.deepcopy(base)
+        bad_conflict["bindings"]["iceberg-prod"]["Order"]["unbound"].append("orderId")
+        codes = {i.code for i in validate_ontology_invariants(bad_conflict)}
+        self.assertIn("UNBOUND_CONFLICT", codes)
+
+        # 4. Unknown PK, invalid SCD2 type, and unknown group
+        bad_meta = copy.deepcopy(base)
+        bad_meta["objectTypes"]["Order"]["primaryKey"] = "ghostPk"
+        bad_meta["objectTypes"]["Order"]["group"] = "nonexistent_group"
+        bad_meta["objectTypes"]["Customer"]["properties"]["isCurrent"]["type"] = "string"
+        codes = {i.code for i in validate_ontology_invariants(bad_meta)}
+        self.assertTrue({"UNKNOWN_PRIMARY_KEY", "UNKNOWN_GROUP", "INVALID_SCD2_PROPERTY"}.issubset(codes))
+
+    def test_15_gs1_modulo_10_validation_and_wap_audit_gate(self) -> None:
+        # Valid GTIN-13, GTIN-8, GTIN-14, GLN-13, SSCC-18
+        self.assertTrue(validate_gs1_identifier("4006381333931", "GTIN"))
+        self.assertTrue(validate_gs1_identifier("96385074", "GTIN"))
+        self.assertTrue(validate_gs1_identifier("14006381333938", "GTIN"))
+        self.assertTrue(validate_gs1_identifier("8412345000010", "GLN"))
+        self.assertTrue(validate_gs1_identifier("003456789012345670", "SSCC"))
+
+        # Corrupted check digit or wrong length must fail
+        self.assertFalse(validate_gs1_identifier("4006381333932", "GTIN"))
+        self.assertFalse(validate_gs1_identifier("40063813339", "GTIN"))
+        self.assertFalse(validate_gs1_identifier("ABC6381333931", "GTIN"))
+
+        # WAP Audit Gate rejects Shipment with invalid GS1 GTIN check digit
+        self.engine.create_wap_branch("wap_bad_gtin")
+        self.engine.write_to_branch(
+            "wap_bad_gtin",
+            "Shipment",
+            [
+                {
+                    "shipment_id": "SHP-901",
+                    "tenant_id": "tenant-a",
+                    "order_id": "ORD-100",
+                    "package_gtin": "4006381333939",  # Invalid check digit (expected 1)
+                    "dispatched_at": "2026-12-05T11:00:00Z",
+                }
+            ],
+        )
+        ok, reason = self.engine.audit_and_fast_forward("wap_bad_gtin", "Shipment")
+        self.assertFalse(ok)
+        self.assertIn("INVALID_GS1_GTIN", reason)
+
+        # WAP Audit Gate promotes Shipment with valid GS1 GTIN
+        self.engine.create_wap_branch("wap_good_gtin")
+        self.engine.write_to_branch(
+            "wap_good_gtin",
+            "Shipment",
+            [
+                {
+                    "shipment_id": "SHP-902",
+                    "tenant_id": "tenant-a",
+                    "order_id": "ORD-100",
+                    "package_gtin": "4006381333931",
+                    "dispatched_at": "2026-12-05T11:05:00Z",
+                }
+            ],
+        )
+        ok_good, _ = self.engine.audit_and_fast_forward("wap_good_gtin", "Shipment")
+        self.assertTrue(ok_good)
+
+    def test_16_archify_redacts_physical_bindings_by_default_and_blocks_leaks(self) -> None:
+        ont = json.loads((ROOT / "examples" / "ontology.example.json").read_text(encoding="utf-8"))
+        phys_tokens = extract_physical_binding_tokens(ont)
+        self.assertIn("sdl.commerce.orders", phys_tokens)
+        self.assertIn("customers_scd2", phys_tokens)
+        self.assertIn("cust_email", phys_tokens)
+
+        arch_ir = generate_architecture_ir(ont)
+        serialized = json.dumps(arch_ir)
+        self.assertNotIn("sdl.commerce.orders", serialized)
+        self.assertNotIn("customers_scd2", serialized)
+
+        # Injecting a physical table token into neutral IR must trigger ArchifyProjectionError
+        leaked_ir = copy.deepcopy(arch_ir)
+        leaked_ir["components"][0]["sublabel"] = "sdl.commerce.orders"
+        with self.assertRaises(ArchifyProjectionError):
+            assert_zero_pii_or_row_leaks(leaked_ir, ontology=ont, redact_physical_bindings=True)
+
+    def test_17_standalone_html_explorer_csp_zero_leak_and_script_escape(self) -> None:
+        ont = json.loads((ROOT / "examples" / "ontology.example.json").read_text(encoding="utf-8"))
+        # Inject hostile closing tag in description to verify script-breakout neutralization
+        ont["objectTypes"]["Order"]["description"] = "Orden </script><script>alert(1)</script> segura."
+        html_doc = generate_explorer_html(ont)
+
+        self.assertIn("Content-Security-Policy", html_doc)
+        self.assertIn("default-src 'none'", html_doc)
+        self.assertNotIn("</script><script>alert(1)", html_doc)
+        self.assertIsNone(re.search(r'(?:src|href)=["\']https?://', html_doc, re.IGNORECASE))
+        self.assertNotIn("sdl.commerce.orders", html_doc)
+        self.assertNotIn("customers_scd2", html_doc)
+        self.assertNotIn("alice@example.org", html_doc)
+
+    def test_18_in_process_inspector_cli_validate_simulate_and_export(self) -> None:
+        val_proc = subprocess.run(
+            [sys.executable, "-m", "poc.inspector", "validate"],
+            capture_output=True,
+            text=True,
+            cwd=str(ROOT),
+            check=True,
+        )
+        val_json = json.loads(val_proc.stdout)
+        self.assertTrue(val_json["valid"])
+        self.assertTrue(val_json["gs1SelfTestOk"])
+
+        sim_proc = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "poc.inspector",
+                "simulate",
+                "--entity",
+                "Order",
+                "--actor-id",
+                "ci-agent",
+                "--tenant-id",
+                "tenant-sim",
+            ],
+            capture_output=True,
+            text=True,
+            cwd=str(ROOT),
+            check=True,
+        )
+        sim_json = json.loads(sim_proc.stdout)
+        self.assertEqual(sim_json["networkSocketsOpened"], 0)
+        rows = sim_json["queryResponse"]["result"]["structuredContent"]["rows"]
+        self.assertEqual(rows[0]["customerEmail"], "***REDACTED***")
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            out_html = Path(tmp_dir) / "explorer.html"
+            exp_proc = subprocess.run(
+                [sys.executable, "-m", "poc.inspector", "export-html", "--output", str(out_html)],
+                capture_output=True,
+                text=True,
+                cwd=str(ROOT),
+                check=True,
+            )
+            exp_json = json.loads(exp_proc.stdout)
+            self.assertTrue(exp_json["zeroRow"])
+            self.assertTrue(out_html.is_file())
+
+    def test_19_release_zero_risk_gates_license_no_npm_no_sockets_and_zero_fingerprint(self) -> None:
+        # GATE-L1: Explicit MIT LICENSE present at repository root
+        license_path = ROOT / "LICENSE"
+        self.assertTrue(license_path.is_file(), "Missing root LICENSE file")
+        license_text = license_path.read_text(encoding="utf-8")
+        self.assertIn("MIT License", license_text)
+        self.assertIn("Permission is hereby granted, free of charge", license_text)
+
+        # GATE-T2: Zero npm / Node supply-chain files in repository
+        self.assertFalse((ROOT / "package.json").exists())
+        self.assertFalse((ROOT / "node_modules").exists())
+        self.assertEqual(list(ROOT.rglob("package.json")), [])
+
+        # GATE-T3: AST verification that no poc/*.py module imports network server libraries
+        forbidden_net_modules = {
+            "http",
+            "http.server",
+            "socket",
+            "socketserver",
+            "fastapi",
+            "flask",
+            "uvicorn",
+            "websockets",
+            "aiohttp",
+        }
+        for py_file in (ROOT / "poc").glob("*.py"):
+            tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Import):
+                    for alias in node.names:
+                        top = alias.name.split(".")[0]
+                        self.assertNotIn(top, forbidden_net_modules, f"Forbidden network import in {py_file.name}")
+                elif isinstance(node, ast.ImportFrom) and node.module:
+                    top = node.module.split(".")[0]
+                    self.assertNotIn(top, forbidden_net_modules, f"Forbidden network import in {py_file.name}")
+
+        # GATE-T5: Zero-knowledge SHA-256 fingerprint scan across all text files in repository
+        blocked_token_digests = {
+            "0b21a774d889990604618907",
+            "1aa5eea4627b03cad2db5c03",
+            "1dd8155f444d87bd757b9d37",
+            "26cc74d56262ae5de926dbb9",
+            "2a2ac10a4f0ded32bd0a3723",
+            "3f849eb4c5300eeba4a9b995",
+            "4073371f24fb2c57cac2349c",
+            "58cf8b5b8c83e68c4c8a175b",
+            "63f7984aa9bc955664613e6a",
+            "6d239173e2e864a9c6b1aa59",
+            "7177a92ce5e738ca6984a53b",
+            "7d31ea3039788dc213719950",
+            "9270a0c09e2a4cb6c9d7c8fe",
+            "9b9f3e01f73a795d01c4320f",
+            "ccb2994feda4f0d9f6eebc77",
+            "cf8bb4c25d1fa19b30acef22",
+            "cf9f9d149e0ce1942b8ffcdb",
+            "cfb4f8efa654b407f1b4abfd",
+            "d6235b90097f119d60655423",
+            "dcf2c60441667138f379270e",
+        }
+        word_re = re.compile(r"[A-Za-z0-9_]{4,}")
+        for path in ROOT.rglob("*"):
+            if not path.is_file() or ".git" in path.parts or "__pycache__" in path.parts:
+                continue
+            if path.suffix.lower() in {".jpg", ".jpeg", ".png", ".gif", ".pdf", ".pyc"}:
+                continue
+            text = path.read_text(encoding="utf-8")
+            for token in set(word_re.findall(text)):
+                digest = hashlib.sha256(token.lower().encode("utf-8")).hexdigest()[:24]
+                self.assertNotIn(
+                    digest,
+                    blocked_token_digests,
+                    f"Restricted internal identifier fingerprint detected in {path.relative_to(ROOT)}",
+                )
 
 
 if __name__ == "__main__":

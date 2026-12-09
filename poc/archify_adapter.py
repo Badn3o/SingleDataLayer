@@ -49,19 +49,73 @@ def _sanitize_identifier(raw: str) -> str:
     return cleaned
 
 
-def _extract_domain_slug(obj_name: str, obj_def: dict[str, Any], bindings: dict[str, Any]) -> str:
-    """Derives a clean functional domain tag without exposing email addresses."""
-    for _, env_bindings in bindings.items():
-        if isinstance(env_bindings, dict) and obj_name in env_bindings:
-            ns = env_bindings[obj_name].get("namespace")
-            if isinstance(ns, str) and ns.strip():
-                return _sanitize_identifier(ns.strip().lower())
+def _extract_domain_slug(
+    obj_name: str,
+    obj_def: dict[str, Any],
+    bindings: dict[str, Any],
+    *,
+    redact_physical_bindings: bool = True,
+) -> str:
+    """Derives a clean functional domain tag without exposing email addresses or physical schemas."""
+    explicit_group = obj_def.get("group")
+    if isinstance(explicit_group, str) and explicit_group.strip():
+        return _sanitize_identifier(explicit_group.strip().lower())
+
+    if not redact_physical_bindings:
+        for _, env_bindings in bindings.items():
+            if isinstance(env_bindings, dict) and obj_name in env_bindings:
+                ns = env_bindings[obj_name].get("namespace")
+                if isinstance(ns, str) and ns.strip():
+                    return _sanitize_identifier(ns.strip().lower())
 
     owner = str(obj_def.get("owner", "")).strip()
     local_part = owner.split("@", 1)[0]
     if local_part.startswith("domain-"):
         local_part = local_part[len("domain-") :]
     return _sanitize_identifier(local_part.lower() or "core")
+
+
+def extract_physical_binding_tokens(ontology: dict[str, Any]) -> set[str]:
+    """
+    Extracts physical storage FQN combinations, table names, and non-logical column names
+    from ontology bindings so projection guardrails can block any physical storage leak.
+    """
+    object_types: dict[str, Any] = ontology.get("objectTypes", {})
+    groups: dict[str, Any] = ontology.get("groups", {})
+    logical_vocab: set[str] = set(object_types.keys()) | set(groups.keys())
+    for obj_def in object_types.values():
+        logical_vocab.add(str(obj_def.get("label", "")))
+        for prop_name in obj_def.get("properties", {}):
+            logical_vocab.add(prop_name)
+
+    tokens: set[str] = set()
+    for env_bindings in ontology.get("bindings", {}).values():
+        if not isinstance(env_bindings, dict):
+            continue
+        for bind_def in env_bindings.values():
+            if not isinstance(bind_def, dict):
+                continue
+            cat = str(bind_def.get("catalog", "")).strip()
+            ns = str(bind_def.get("namespace", "")).strip()
+            tbl = str(bind_def.get("table", "")).strip()
+            if cat and ns and tbl:
+                tokens.add(f"{cat}.{ns}.{tbl}")
+            if ns and tbl:
+                tokens.add(f"{ns}.{tbl}")
+            if tbl and tbl not in logical_vocab:
+                tokens.add(tbl)
+            fresh_col = str(bind_def.get("freshnessColumn", "")).strip()
+            if fresh_col and fresh_col not in logical_vocab:
+                tokens.add(fresh_col)
+            for p_col in bind_def.get("partitionColumns", []):
+                p_str = str(p_col).strip()
+                if p_str and p_str not in logical_vocab:
+                    tokens.add(p_str)
+            for phys_col in bind_def.get("columns", {}).values():
+                c_str = str(phys_col).strip()
+                if c_str and c_str not in logical_vocab:
+                    tokens.add(c_str)
+    return tokens
 
 
 def _validate_portable_output_path(output: str) -> str:
@@ -97,14 +151,18 @@ def load_validated_ontology(
 
 
 def assert_zero_pii_or_row_leaks(
-    ir_doc: dict[str, Any],
+    ir_doc: dict[str, Any] | str,
     forbidden_literals: Iterable[str] | None = None,
+    *,
+    ontology: dict[str, Any] | None = None,
+    redact_physical_bindings: bool = True,
 ) -> None:
     """
-    Guardrail verifying that a compiled Archify IR contains zero email addresses,
-    zero object-storage row URIs, and zero caller-supplied business/PII literals.
+    Guardrail verifying that a compiled Archify IR or HTML artifact contains zero email addresses,
+    zero object-storage row URIs, zero physical binding leaks (when redact_physical_bindings=True),
+    and zero caller-supplied business/PII literals.
     """
-    serialized = json.dumps(ir_doc, ensure_ascii=False)
+    serialized = ir_doc if isinstance(ir_doc, str) else json.dumps(ir_doc, ensure_ascii=False)
 
     email_match = _EMAIL_LEAK_RE.search(serialized)
     if email_match:
@@ -117,6 +175,17 @@ def assert_zero_pii_or_row_leaks(
         raise ArchifyProjectionError(
             f"Storage object URI forbidden in Archify IR: '{uri_match.group(0)}'"
         )
+
+    if redact_physical_bindings and ontology is not None:
+        for phys_token in sorted(extract_physical_binding_tokens(ontology)):
+            if "." in phys_token:
+                leaked = phys_token in serialized
+            else:
+                leaked = re.search(rf"(?<![A-Za-z0-9_]){re.escape(phys_token)}(?![A-Za-z0-9_])", serialized) is not None
+            if leaked:
+                raise ArchifyProjectionError(
+                    f"Physical storage binding token leaked into neutral projection: '{phys_token}'"
+                )
 
     if forbidden_literals is not None:
         for literal in forbidden_literals:
@@ -178,6 +247,7 @@ def generate_erd_ir(
     *,
     output: str = "sdl-ontology-erd.html",
     locale: str = "es",
+    redact_physical_bindings: bool = True,
 ) -> dict[str, Any]:
     """
     Compiles an SDL ontology into a schema-valid Archify ERD Intermediate Representation
@@ -207,7 +277,12 @@ def generate_erd_ir(
     # Group entities by functional domain so each domain occupies a solid grid column rectangle
     domains_map: dict[str, list[str]] = {}
     for obj_name, obj_def in object_types.items():
-        domain_slug = _extract_domain_slug(obj_name, obj_def, bindings)
+        domain_slug = _extract_domain_slug(
+            obj_name,
+            obj_def,
+            bindings,
+            redact_physical_bindings=redact_physical_bindings,
+        )
         domains_map.setdefault(domain_slug, []).append(obj_name)
 
     entities_ir: list[dict[str, Any]] = []
@@ -407,7 +482,11 @@ def generate_erd_ir(
         "cards": cards_ir,
     }
 
-    assert_zero_pii_or_row_leaks(erd_ir)
+    assert_zero_pii_or_row_leaks(
+        erd_ir,
+        ontology=ont,
+        redact_physical_bindings=redact_physical_bindings,
+    )
     return erd_ir
 
 
@@ -416,6 +495,7 @@ def generate_lifecycle_ir(
     *,
     output: str = "sdl-ontology-lifecycle.html",
     locale: str = "es",
+    redact_physical_bindings: bool = True,
 ) -> dict[str, Any]:
     """
     Compiles an SDL ontology into a schema-valid Archify Lifecycle Intermediate Representation
@@ -650,7 +730,11 @@ def generate_lifecycle_ir(
         "cards": cards_ir,
     }
 
-    assert_zero_pii_or_row_leaks(lifecycle_ir)
+    assert_zero_pii_or_row_leaks(
+        lifecycle_ir,
+        ontology=ont,
+        redact_physical_bindings=redact_physical_bindings,
+    )
     return lifecycle_ir
 
 
@@ -659,6 +743,7 @@ def generate_architecture_ir(
     *,
     output: str = "sdl-ontology-architecture.html",
     locale: str = "es",
+    redact_physical_bindings: bool = True,
 ) -> dict[str, Any]:
     """
     Compiles an SDL ontology into a schema-valid Archify Architecture Intermediate Representation
@@ -683,18 +768,22 @@ def generate_architecture_ir(
         comp_id = _sanitize_identifier(f"tbl_{obj_name.lower()}")
         substrate_ids.append(comp_id)
         bind_info = prod_bindings.get(obj_name, {})
-        phys_fqn = (
-            f"{bind_info['catalog']}.{bind_info['namespace']}.{bind_info['table']}"
-            if {"catalog", "namespace", "table"}.issubset(bind_info)
-            else f"iceberg.{obj_name.lower()}"
-        )
+        if redact_physical_bindings:
+            mapped_count = len(bind_info.get("columns", {})) if isinstance(bind_info, dict) else 0
+            sublabel_text = f"governed-substrate ({mapped_count} mapped props)"
+        else:
+            sublabel_text = (
+                f"{bind_info['catalog']}.{bind_info['namespace']}.{bind_info['table']}"
+                if {"catalog", "namespace", "table"}.issubset(bind_info)
+                else f"substrate.{obj_name.lower()}"
+            )
         t_mode = obj_def.get("temporalMode", "current_state")
         components_ir.append(
             {
                 "id": comp_id,
                 "type": "database",
-                "label": f"{obj_name} Table",
-                "sublabel": phys_fqn,
+                "label": f"{obj_name} Store",
+                "sublabel": sublabel_text,
                 "tag": t_mode,
             }
         )
@@ -793,14 +882,18 @@ def generate_architecture_ir(
                 "dot": "cyan",
                 "title": "Separación Estricta Plano de Control vs. Datos",
                 "items": [
-                    "Este artefacto proyecta únicamente topología y bindings declarativos.",
+                    "Este artefacto proyecta únicamente topología semántica neutral (cero bindings físicos).",
                     "Las consultas reales de negocio discurren por MCP, Arrow Flight o BI Gateway.",
                 ],
             }
         ],
     }
 
-    assert_zero_pii_or_row_leaks(arch_ir)
+    assert_zero_pii_or_row_leaks(
+        arch_ir,
+        ontology=ont,
+        redact_physical_bindings=redact_physical_bindings,
+    )
     return arch_ir
 
 
