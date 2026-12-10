@@ -28,10 +28,14 @@ from typing import Any, Iterable
 import jsonschema
 from referencing import Registry, Resource
 
+from poc.sdl_engine import primary_key_parts
+
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_ONTOLOGY_PATH = ROOT / "examples" / "ontology.example.json"
 DEFAULT_ONTOLOGY_SCHEMA_PATH = ROOT / "schemas" / "ontology.schema.json"
 
+ERD_GRID_SIDE = 13
+ERD_GRID_CAPACITY = ERD_GRID_SIDE * ERD_GRID_SIDE
 _ARCHIFY_ID_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9_-]*$")
 _EMAIL_LEAK_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 _URI_ROW_LEAK_RE = re.compile(r"\b(?:s3|gs|abfss|hdfs)://", re.IGNORECASE)
@@ -85,8 +89,11 @@ def extract_physical_binding_tokens(ontology: dict[str, Any]) -> set[str]:
     logical_vocab: set[str] = set(object_types.keys()) | set(groups.keys())
     for obj_def in object_types.values():
         logical_vocab.add(str(obj_def.get("label", "")))
-        for prop_name in obj_def.get("properties", {}):
+        for prop_name, prop_def in obj_def.get("properties", {}).items():
             logical_vocab.add(prop_name)
+            std = prop_def.get("standard")
+            if isinstance(std, dict) and isinstance(std.get("term"), str):
+                logical_vocab.add(std["term"])
 
     tokens: set[str] = set()
     for env_bindings in ontology.get("bindings", {}).values():
@@ -104,7 +111,8 @@ def extract_physical_binding_tokens(ontology: dict[str, Any]) -> set[str]:
                 tokens.add(f"{ns}.{tbl}")
             if tbl and tbl not in logical_vocab:
                 tokens.add(tbl)
-            fresh_col = str(bind_def.get("freshnessColumn", "")).strip()
+            fresh_raw = bind_def.get("freshnessColumn")
+            fresh_col = fresh_raw.strip() if isinstance(fresh_raw, str) else ""
             if fresh_col and fresh_col not in logical_vocab:
                 tokens.add(fresh_col)
             for p_col in bind_def.get("partitionColumns", []):
@@ -290,89 +298,92 @@ def generate_erd_ir(
     rag_summary_items: list[str] = []
     temporal_summary_items: list[str] = []
 
-    for col_idx, (domain_slug, domain_entities) in enumerate(domains_map.items()):
-        if col_idx > 12:
-            raise ArchifyProjectionError("ERD grid layout supports at most 13 domain columns (0..12)")
-        for row_idx, obj_name in enumerate(domain_entities):
-            if row_idx > 12:
-                raise ArchifyProjectionError("ERD grid layout supports at most 13 rows per domain (0..12)")
+    ordered_entities = [(slug, name) for slug, names in domains_map.items() for name in names]
+    if len(ordered_entities) > ERD_GRID_CAPACITY:
+        raise ArchifyProjectionError(
+            f"ERD grid capacity exceeded: {len(ordered_entities)} entities > {ERD_GRID_CAPACITY} cells (13x13)"
+        )
+    flat_idx = 0
+    for domain_slug, obj_name in ordered_entities:
+        col_idx, row_idx = divmod(flat_idx, ERD_GRID_SIDE)
+        flat_idx += 1
+        obj_def = object_types[obj_name]
+        entity_id = _sanitize_identifier(obj_name)
+        pk_parts = primary_key_parts(obj_def)
+        pk_label = "+".join(pk_parts)
+        temporal_mode = obj_def.get("temporalMode", "current_state")
+        sla_min = obj_def["freshnessSlaMinutes"]
+        rls_cfg = obj_def.get("rlsPolicy", {})
+        rls_badge = (
+            f"RLS:{rls_cfg['tenantProperty']}"
+            if rls_cfg.get("required") and rls_cfg.get("tenantProperty")
+            else "RLS:optional"
+        )
 
-            obj_def = object_types[obj_name]
-            entity_id = _sanitize_identifier(obj_name)
-            pk_prop = obj_def["primaryKey"]
-            temporal_mode = obj_def.get("temporalMode", "current_state")
-            sla_min = obj_def["freshnessSlaMinutes"]
-            rls_cfg = obj_def.get("rlsPolicy", {})
-            rls_badge = (
-                f"RLS:{rls_cfg['tenantProperty']}"
-                if rls_cfg.get("required") and rls_cfg.get("tenantProperty")
-                else "RLS:optional"
+        scd2_props = {
+            p
+            for p in (
+                obj_def.get("validFromProperty"),
+                obj_def.get("validToProperty"),
+                obj_def.get("isCurrentProperty"),
             )
+            if isinstance(p, str) and p
+        }
 
-            scd2_props = {
-                p
-                for p in (
-                    obj_def.get("validFromProperty"),
-                    obj_def.get("validToProperty"),
-                    obj_def.get("isCurrentProperty"),
-                )
-                if isinstance(p, str) and p
+        owner_role = str(obj_def.get("owner", "")).split("@", 1)[0] or domain_slug
+        temporal_summary_items.append(
+            f"{obj_name} ({obj_def['label']}): owner={owner_role}, status={obj_def.get('status', 'healthy')}, "
+            f"temporalMode={temporal_mode}, freshnessSlaMinutes={sla_min}, PK={pk_label}, {rls_badge}"
+        )
+
+        fk_map = fk_targets_by_entity.get(obj_name, {})
+        uk_set = uk_targets_by_entity.get(obj_name, set())
+
+        attrs_ir: list[dict[str, Any]] = []
+        for prop_name, prop_def in obj_def["properties"].items():
+            attr_entry: dict[str, Any] = {
+                "name": prop_name,
+                "type": _format_property_type(prop_name, prop_def, scd2_props),
             }
 
-            owner_role = str(obj_def.get("owner", "")).split("@", 1)[0] or domain_slug
-            temporal_summary_items.append(
-                f"{obj_name} ({obj_def['label']}): owner={owner_role}, status={obj_def.get('status', 'healthy')}, "
-                f"temporalMode={temporal_mode}, freshnessSlaMinutes={sla_min}, PK={pk_prop}, {rls_badge}"
-            )
+            roles: list[str] = []
+            if prop_name in pk_parts:
+                roles.append("pk")
+            if prop_name in fk_map:
+                roles.append("fk")
+                attr_entry["references"] = fk_map[prop_name]
+            elif prop_name in uk_set and prop_name not in pk_parts:
+                roles.append("uk")
 
-            fk_map = fk_targets_by_entity.get(obj_name, {})
-            uk_set = uk_targets_by_entity.get(obj_name, set())
+            if len(roles) == 1:
+                attr_entry["key"] = roles[0]
+            elif len(roles) > 1:
+                attr_entry["key"] = roles
 
-            attrs_ir: list[dict[str, Any]] = []
-            for prop_name, prop_def in obj_def["properties"].items():
-                attr_entry: dict[str, Any] = {
-                    "name": prop_name,
-                    "type": _format_property_type(prop_name, prop_def, scd2_props),
-                }
+            if prop_def.get("sensitivity") == "pii":
+                policy = prop_def.get("maskingPolicy", "redact")
+                pii_summary_items.append(f"{obj_name}.{prop_name}: sensitivity=pii, masking={policy}")
 
-                roles: list[str] = []
-                if prop_name == pk_prop:
-                    roles.append("pk")
-                if prop_name in fk_map:
-                    roles.append("fk")
-                    attr_entry["references"] = fk_map[prop_name]
-                elif prop_name in uk_set and prop_name != pk_prop:
-                    roles.append("uk")
+            if "vectorIndex" in prop_def:
+                vec = prop_def["vectorIndex"]
+                rag_summary_items.append(
+                    f"{obj_name}.{prop_name}: index={vec['indexName']}, preRetrievalRls={vec['preRetrievalRls']}"
+                )
 
-                if len(roles) == 1:
-                    attr_entry["key"] = roles[0]
-                elif len(roles) > 1:
-                    attr_entry["key"] = roles
+            attrs_ir.append(attr_entry)
 
-                if prop_def.get("sensitivity") == "pii":
-                    policy = prop_def.get("maskingPolicy", "redact")
-                    pii_summary_items.append(f"{obj_name}.{prop_name}: sensitivity=pii, masking={policy}")
-
-                if "vectorIndex" in prop_def:
-                    vec = prop_def["vectorIndex"]
-                    rag_summary_items.append(
-                        f"{obj_name}.{prop_name}: index={vec['indexName']}, preRetrievalRls={vec['preRetrievalRls']}"
-                    )
-
-                attrs_ir.append(attr_entry)
-
-            entities_ir.append(
-                {
-                    "id": entity_id,
-                    "label": obj_name,
-                    "sublabel": f"{temporal_mode} | SLA {sla_min}m | {rls_badge}",
-                    "tag": domain_slug,
-                    "row": row_idx,
-                    "col": col_idx,
-                    "emphasis": temporal_mode in ("scd_type_2", "bitemporal") or row_idx == 0,
-                    "attributes": attrs_ir,
-                }
-            )
+        entities_ir.append(
+            {
+                "id": entity_id,
+                "label": obj_name,
+                "sublabel": f"{temporal_mode} | SLA {sla_min}m | {rls_badge}",
+                "tag": domain_slug,
+                "row": row_idx,
+                "col": col_idx,
+                "emphasis": temporal_mode in ("scd_type_2", "bitemporal") or row_idx == 0,
+                "attributes": attrs_ir,
+            }
+        )
 
     relationships_ir: list[dict[str, Any]] = []
     coverage_summary_items: list[str] = []

@@ -4,6 +4,25 @@ Todos los cambios relevantes de la especificación **Single Data Layer (SDL)** /
 
 ---
 
+## [v2.7.0] — 2026-12-09
+
+### Añadido
+- **Clave primaria compuesta (`schemas/ontology.schema.json`, `poc/sdl_engine.py`):** `objectTypes.<Name>.primaryKey` acepta una cadena o un array de al menos dos propiedades distintas. `validate_ontology_invariants()` verifica que cada componente exista en `properties`; `audit_and_fast_forward()` aplica unicidad sobre la tupla completa y rechaza componentes nulos o vacíos.
+- **Frescura nula (`freshnessColumn: null`):** las entidades maestras sin columna temporal declaran `null`. `check_freshness()` devuelve `latestTimestampUtc: null` y `withinSla: true` salvo que el estado declarado sea `deprecated`.
+- **Evidencia de propiedades no enlazadas (`bindings.<env>.<Name>.unboundEvidence`):** diccionario tipado por propiedad `unbound`, con campos obligatorios `reason`, `source` y `measuredOn`. `validate_ontology_invariants()` rechaza evidencias sin entrada correspondiente en `unbound`.
+- **Estándares ampliados:** `standard.system` admite `GS1-EPCIS`.
+- **Selección de entorno de bindings (`SDLEngine(binding_env=...)`):** por defecto usa `iceberg-prod` si existe, o el primer entorno declarado. Un entorno inexistente produce `OntologyValidationError`.
+- **Inspector (`poc/inspector.py`):** opción `--binding-env` en `simulate`.
+- **Diagrama ERD (`poc/archify_adapter.py`):** rejilla plana de 13 celdas por columna con capacidad de 169 entidades. Ya no falla por más de 13 bloques o entidades. Las claves compuestas marcan `pk` en cada atributo integrante.
+- **Explorador (`poc/ontology_explorer.py`):** `primaryKey` compuesto se muestra como `a+b` y marca `isPrimaryKey` en cada componente.
+
+### Corregido
+- **Falso positivo de fuga física en Archify:** `extract_physical_binding_tokens()` ya no añade el literal `None` cuando `freshnessColumn` es nulo, y los términos de `standard.term` se consideran vocabulario lógico.
+- **Ventana en el inspector:** `simulate --with-window` emite las claves `from` y `to`, conformes a `schemas/mcp-tools.json`.
+- **Simulación sintética:** usa el entorno seleccionado y completa la columna de frescura cuando no está mapeada.
+
+---
+
 ## [v2.6.0] — 2026-12-08
 
 ### Añadido

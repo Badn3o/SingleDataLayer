@@ -35,7 +35,18 @@
           "sunsetDate": { "type": "string", "format": "date" },
           "freshnessSlaMinutes": { "type": "integer", "minimum": 1 },
           "largeTable": { "type": "boolean", "default": false },
-          "primaryKey": { "type": "string", "minLength": 1 },
+          "primaryKey": {
+            "oneOf": [
+              { "type": "string", "minLength": 1 },
+              {
+                "type": "array",
+                "minItems": 2,
+                "uniqueItems": true,
+                "items": { "type": "string", "minLength": 1 }
+              }
+            ],
+            "description": "Clave simple (string) o compuesta (array de al menos 2 propiedades distintas)."
+          },
           "temporalMode": {
             "type": "string",
             "enum": ["current_state", "scd_type_2", "bitemporal", "append_only"],
@@ -114,7 +125,7 @@
                   "properties": {
                     "system": {
                       "type": "string",
-                      "enum": ["schema.org", "GS1", "ISO", "FHIR"]
+                      "enum": ["schema.org", "GS1", "GS1-EPCIS", "ISO", "FHIR"]
                     },
                     "term": { "type": "string", "minLength": 1 },
                     "match": {
@@ -178,7 +189,13 @@
             "catalog": { "type": "string", "minLength": 1 },
             "namespace": { "type": "string", "minLength": 1 },
             "table": { "type": "string", "minLength": 1 },
-            "freshnessColumn": { "type": "string", "minLength": 1 },
+            "freshnessColumn": {
+              "anyOf": [
+                { "type": "string", "minLength": 1 },
+                { "type": "null" }
+              ],
+              "description": "Columna temporal de frescura, o null en maestras sin columna temporal."
+            },
             "partitionColumns": {
               "type": "array",
               "items": { "type": "string", "minLength": 1 }
@@ -190,6 +207,27 @@
             "unbound": {
               "type": "array",
               "items": { "type": "string", "minLength": 1 }
+            },
+            "unboundEvidence": {
+              "type": "object",
+              "propertyNames": { "minLength": 1 },
+              "additionalProperties": {
+                "type": "object",
+                "required": ["reason", "source", "measuredOn"],
+                "additionalProperties": false,
+                "properties": {
+                  "reason": { "type": "string", "minLength": 1 },
+                  "source": { "type": "string", "minLength": 1 },
+                  "measuredOn": { "type": "string", "format": "date" },
+                  "rows": { "type": "integer", "minimum": 0 },
+                  "informed": { "type": "integer", "minimum": 0 },
+                  "distinct": { "type": "integer", "minimum": 0 },
+                  "wellFormed": { "type": "integer", "minimum": 0 },
+                  "wellFormedRule": { "type": "string", "minLength": 1 },
+                  "scope": { "type": "string", "minLength": 1 },
+                  "note": { "type": "string" }
+                }
+              }
             }
           }
         }

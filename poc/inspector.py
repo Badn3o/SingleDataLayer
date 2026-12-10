@@ -27,15 +27,16 @@ from poc.mcp_server import SDLMCPServer
 from poc.ontology_explorer import generate_explorer_html
 from poc.sdl_engine import (
     ExecutionContext,
+    OntologyValidationError,
     SDLEngine,
     validate_gs1_identifier,
     validate_ontology_invariants,
 )
 
 
-def _build_synthetic_seed(ontology: dict[str, Any]) -> dict[str, list[dict[str, Any]]]:
+def _build_synthetic_seed(ontology: dict[str, Any], binding_env: str) -> dict[str, list[dict[str, Any]]]:
     """Builds minimal synthetic in-memory rows strictly from schema types for dry-run simulation."""
-    bindings = next(iter(ontology.get("bindings", {}).values()), {})
+    bindings = ontology["bindings"][binding_env]
     seeded: dict[str, list[dict[str, Any]]] = {}
 
     for obj_name, obj_def in ontology.get("objectTypes", {}).items():
@@ -68,6 +69,9 @@ def _build_synthetic_seed(ontology: dict[str, Any]) -> dict[str, list[dict[str, 
                 row[phys_col] = "2026-12-05T10:00:00Z"
             else:
                 row[phys_col] = f"{obj_name.upper()}-SIM-001"
+        fresh_col = bind_def.get("freshnessColumn")
+        if fresh_col is not None and fresh_col not in row:
+            row[fresh_col] = "2026-12-05T10:00:00Z"
         seeded[obj_name] = [row]
     return seeded
 
@@ -108,9 +112,13 @@ def run_simulate(
     tenant_id: str,
     permissions: set[str],
     with_window: bool,
+    binding_env: str | None = None,
 ) -> tuple[int, dict[str, Any]]:
-    engine = SDLEngine(ontology_path=ontology_path, schema_path=schema_path)
-    synthetic_rows = _build_synthetic_seed(engine.ontology)
+    try:
+        engine = SDLEngine(ontology_path=ontology_path, schema_path=schema_path, binding_env=binding_env)
+    except OntologyValidationError as exc:
+        return 1, {"error": str(exc)}
+    synthetic_rows = _build_synthetic_seed(engine.ontology, engine.binding_env)
     for obj_name, rows in synthetic_rows.items():
         engine.snapshots["snap_001"][obj_name] = rows
 
@@ -143,8 +151,8 @@ def run_simulate(
         )
         args_payload["window"] = {
             "property": ts_prop,
-            "start": "2026-12-01T00:00:00Z",
-            "end": "2026-12-31T23:59:59Z",
+            "from": "2026-12-01T00:00:00Z",
+            "to": "2026-12-31T23:59:59Z",
         }
 
     query_resp = mcp.handle_request(
@@ -200,6 +208,7 @@ def main(argv: list[str] | None = None) -> int:
     p_sim.add_argument("--tenant-id", default="tenant-sim")
     p_sim.add_argument("--permissions", default="", help="Comma-separated permissions (e.g., pii:read)")
     p_sim.add_argument("--with-window", action="store_true", help="Attach temporal pruning window")
+    p_sim.add_argument("--binding-env", default=None, help="Binding environment (e.g., snowflake-main)")
 
     p_html = sub.add_parser("export-html", help="Compile standalone file:// HTML Ontology Explorer")
     p_html.add_argument("--ontology", type=Path, default=DEFAULT_ONTOLOGY_PATH)
@@ -224,6 +233,7 @@ def main(argv: list[str] | None = None) -> int:
             tenant_id=args.tenant_id,
             permissions=perms,
             with_window=args.with_window,
+            binding_env=args.binding_env,
         )
         print(json.dumps(report, indent=2, ensure_ascii=False))
         return code

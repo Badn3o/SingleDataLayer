@@ -123,6 +123,15 @@ def validate_gs1_identifier(value: str, term: str = "GTIN") -> bool:
     return computed_check_digit == expected_check_digit
 
 
+def primary_key_parts(obj_def: dict[str, Any]) -> list[str]:
+    pk = obj_def.get("primaryKey")
+    if isinstance(pk, str):
+        return [pk]
+    if isinstance(pk, list):
+        return list(pk)
+    return []
+
+
 def validate_ontology_invariants(ontology: dict[str, Any]) -> list[OntologyInvariantIssue]:
     """
     Imperative cross-reference validator complementing schemas/ontology.schema.json.
@@ -138,15 +147,15 @@ def validate_ontology_invariants(ontology: dict[str, Any]) -> list[OntologyInvar
 
     for obj_name, obj_def in object_types.items():
         props: dict[str, Any] = obj_def.get("properties", {})
-        pk = obj_def.get("primaryKey")
-        if pk not in props:
-            issues.append(
-                OntologyInvariantIssue(
-                    code="UNKNOWN_PRIMARY_KEY",
-                    path=f"objectTypes.{obj_name}.primaryKey",
-                    message=f"primaryKey '{pk}' is not declared in {obj_name}.properties",
+        for pk_part in primary_key_parts(obj_def):
+            if pk_part not in props:
+                issues.append(
+                    OntologyInvariantIssue(
+                        code="UNKNOWN_PRIMARY_KEY",
+                        path=f"objectTypes.{obj_name}.primaryKey",
+                        message=f"primaryKey component '{pk_part}' is not declared in {obj_name}.properties",
+                    )
                 )
-            )
 
         grp = obj_def.get("group")
         if grp is not None and groups and grp not in groups:
@@ -283,6 +292,14 @@ def validate_ontology_invariants(ontology: dict[str, Any]) -> list[OntologyInvar
             mapped_props = set(bind_def.get("columns", {}).keys())
             unbound_props = set(bind_def.get("unbound", []))
 
+            for evidence_prop in sorted(set(bind_def.get("unboundEvidence", {})) - unbound_props):
+                issues.append(
+                    OntologyInvariantIssue(
+                        code="UNKNOWN_UNBOUND_EVIDENCE",
+                        path=f"bindings.{env_name}.{obj_name}.unboundEvidence.{evidence_prop}",
+                        message=f"Evidence for '{evidence_prop}' has no matching entry in unbound",
+                    )
+                )
             for unknown_col in sorted(mapped_props - declared_props):
                 issues.append(
                     OntologyInvariantIssue(
@@ -348,7 +365,7 @@ class SDLEngine:
     MAX_POLICY_LIMIT = 10_000
     _HMAC_PII_SALT = b"sdl-governed-pseudonymization-v1"
 
-    def __init__(self, ontology_path: Path, schema_path: Path) -> None:
+    def __init__(self, ontology_path: Path, schema_path: Path, binding_env: str | None = None) -> None:
         self.ontology = json.loads(ontology_path.read_text(encoding="utf-8"))
         schema = json.loads(schema_path.read_text(encoding="utf-8"))
         jsonschema.Draft202012Validator(schema).validate(self.ontology)
@@ -357,6 +374,7 @@ class SDLEngine:
             summary = "; ".join(f"[{iss.code}] {iss.path}: {iss.message}" for iss in invariant_issues)
             raise OntologyValidationError(f"Ontology cross-reference invariant failure: {summary}")
 
+        self.binding_env = self._resolve_binding_env(binding_env)
         self._compile_mappings()
         self.conn = sqlite3.connect(":memory:")
         self.conn.row_factory = sqlite3.Row
@@ -364,10 +382,22 @@ class SDLEngine:
         self.branches: dict[str, list[str]] = {"main": ["snap_001"]}
         self.snapshots: dict[str, dict[str, list[dict[str, Any]]]] = {"snap_001": {}}
 
+    def _resolve_binding_env(self, requested: str | None) -> str:
+        envs: dict[str, Any] = self.ontology["bindings"]
+        if requested is not None:
+            if requested not in envs:
+                raise OntologyValidationError(f"Unknown binding_env '{requested}'")
+            return requested
+        if "iceberg-prod" in envs:
+            return "iceberg-prod"
+        if not envs:
+            raise OntologyValidationError("Ontology declares no bindings environment")
+        return next(iter(envs))
+
     def _compile_mappings(self) -> None:
         self.object_types = self.ontology["objectTypes"]
         self.links = self.ontology.get("links", {})
-        self.bindings = self.ontology["bindings"]["iceberg-prod"]
+        self.bindings = self.ontology["bindings"][self.binding_env]
         for obj_name, binding in self.bindings.items():
             if obj_name not in self.object_types:
                 raise OntologyValidationError(f"Binding references unknown objectType: {obj_name}")
@@ -414,9 +444,12 @@ class SDLEngine:
         head_snap = self.branches[branch_name][-1]
         rows = self.snapshots[head_snap].get(object_type, [])
         obj_def = self.object_types[object_type]
-        pk_logical = obj_def["primaryKey"]
         col_map = self.bindings[object_type]["columns"]
-        pk_col = col_map[pk_logical]
+        pk_cols = []
+        for pk_part in primary_key_parts(obj_def):
+            if pk_part not in col_map:
+                raise OntologyValidationError(f"Primary key '{pk_part}' of {object_type} is not bound")
+            pk_cols.append(col_map[pk_part])
 
         gs1_checks: list[tuple[str, str, str]] = []
         for prop_name, prop_def in obj_def["properties"].items():
@@ -428,11 +461,11 @@ class SDLEngine:
 
         seen: set[Any] = set()
         for row in rows:
-            pk_val = row.get(pk_col)
-            if pk_val is None or pk_val == "":
+            pk_val = tuple(row.get(c) for c in pk_cols)
+            if any(v is None or v == "" for v in pk_val):
                 return False, "AUDIT_FAILED: NULL_PRIMARY_KEY"
             if pk_val in seen:
-                return False, f"AUDIT_FAILED: DUPLICATE_PRIMARY_KEY ({pk_val})"
+                return False, f"AUDIT_FAILED: DUPLICATE_PRIMARY_KEY ({', '.join(str(v) for v in pk_val)})"
             seen.add(pk_val)
 
             for prop_name, phys_col, gs1_term in gs1_checks:
@@ -505,7 +538,8 @@ class SDLEngine:
         # Pruning Gate for largeTable entities (> 10 GB)
         if obj_def.get("largeTable", False):
             partition_phys = set(binding.get("partitionColumns", []))
-            partition_phys.add(binding["freshnessColumn"])
+            if binding["freshnessColumn"] is not None:
+                partition_phys.add(binding["freshnessColumn"])
             has_pruning_filter = window is not None or any(
                 flt.get("property") in col_map and col_map[flt["property"]] in partition_phys
                 for flt in filters
@@ -732,16 +766,18 @@ class SDLEngine:
             tenant_phys = col_map[rls["tenantProperty"]]
             rows = [r for r in rows if r.get(tenant_phys) == ctx.tenant_id]
 
-        timestamps = [str(r[freshness_col]) for r in rows if r.get(freshness_col)]
-        latest_ts: str | None = max(timestamps) if timestamps else None
         sla_minutes = int(obj_def["freshnessSlaMinutes"])
-
         now_dt = reference_time_utc or datetime.now(timezone.utc)
-        within_sla = False
-        if latest_ts is not None:
-            parsed_dt = datetime.fromisoformat(latest_ts.replace("Z", "+00:00"))
-            age_minutes = (now_dt - parsed_dt).total_seconds() / 60.0
-            within_sla = age_minutes <= sla_minutes
+        latest_ts: str | None = None
+        within_sla = obj_def.get("status", "healthy") != "deprecated"
+        if freshness_col is not None:
+            timestamps = [str(r[freshness_col]) for r in rows if r.get(freshness_col)]
+            latest_ts = max(timestamps) if timestamps else None
+            within_sla = False
+            if latest_ts is not None:
+                parsed_dt = datetime.fromisoformat(latest_ts.replace("Z", "+00:00"))
+                age_minutes = (now_dt - parsed_dt).total_seconds() / 60.0
+                within_sla = age_minutes <= sla_minutes
 
         declared_status = obj_def.get("status", "healthy")
         if declared_status == "deprecated":

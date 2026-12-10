@@ -13,9 +13,9 @@ $$\mathcal{O} = (E, R, B, S, G, V)$$
 
 | Conjunto | Clave JSON | Responsabilidad |
 |---|---|---|
-| **$E$ (Entidades)** | `objectTypes` | Conceptos de negocio con `primaryKey`, `status` operativo (`healthy` \| `degraded` \| `deprecated`), `temporalMode` (`current_state` \| `scd_type_2` \| `bitemporal` \| `append_only`), `freshnessSlaMinutes` y propiedades tipadas (incluyendo `documentRef`). |
+| **$E$ (Entidades)** | `objectTypes` | Conceptos de negocio con `primaryKey` (simple o compuesta desde v2.7.0), `status` operativo (`healthy` \| `degraded` \| `deprecated`), `temporalMode` (`current_state` \| `scd_type_2` \| `bitemporal` \| `append_only`), `freshnessSlaMinutes` y propiedades tipadas (incluyendo `documentRef`). |
 | **$R$ (Relaciones)** | `links` | Vínculos tipados (`1:1`, `1:N`, `N:1`, `N:M`) con `joinKeys`, `measuredCoverage` empírica y `temporalWindow` ISO-8601. |
-| **$B$ (Enlaces)** | `bindings` | Mapeo por conector (`catalog`, `namespace`, `table`, `freshnessColumn`, `columns`) + lista explícita `unbound`. |
+| **$B$ (Enlaces)** | `bindings` | Mapeo por conector (`catalog`, `namespace`, `table`, `freshnessColumn` (`null` en maestras desde v2.7.0), `columns`) + lista explícita `unbound` con `unboundEvidence` opcional. |
 | **$S$ (Estándares)** | `standard` (por propiedad) | Asociación semántica verificada (`exact`, `approximate`, `related`) hacia `schema.org`, `GS1`, `ISO` o `FHIR`. |
 | **$G$ (Gobierno)** | `owner`, `sensitivity`, `maskingPolicy`, `rlsPolicy`, `vectorIndex` | Propietario de negocio, clasificación (`public`, `internal`, `confidential`, `pii`), enmascaramiento, aislamiento multi-tenant (RLS) y reglas `preRetrievalRls` para RAG. |
 | **$V$ (Vistas Semánticas)** | `semanticViews` | Cubos y métricas agregadas mono-entidad (`baseObjectType`) o multi-entidad (`sourceObjectTypes` + `joinLinks`) separadas de $E$. |

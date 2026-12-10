@@ -31,7 +31,7 @@ from poc.archify_adapter import (
     assert_zero_pii_or_row_leaks,
     load_validated_ontology,
 )
-from poc.sdl_engine import validate_ontology_invariants
+from poc.sdl_engine import primary_key_parts, validate_ontology_invariants
 
 
 def _sanitize_owner_role(owner_raw: str) -> str:
@@ -121,7 +121,7 @@ def build_explorer_payload(
                 {
                     "name": prop_name,
                     "type": str(prop_def["type"]),
-                    "isPrimaryKey": prop_name == obj_def["primaryKey"],
+                    "isPrimaryKey": prop_name in primary_key_parts(obj_def),
                     "isScd2Meta": prop_name in scd2_props,
                     "sensitivity": sensitivity,
                     "maskingPolicy": masking,
@@ -153,7 +153,7 @@ def build_explorer_payload(
                 "sunsetDate": obj_def.get("sunsetDate"),
                 "freshnessSlaMinutes": int(obj_def["freshnessSlaMinutes"]),
                 "largeTable": bool(obj_def.get("largeTable", False)),
-                "primaryKey": str(obj_def["primaryKey"]),
+                "primaryKey": "+".join(primary_key_parts(obj_def)),
                 "temporalMode": str(obj_def.get("temporalMode", "current_state")),
                 "rlsRequired": bool(rls.get("required", False)),
                 "rlsProperty": rls.get("tenantProperty"),
@@ -257,8 +257,8 @@ header {
   border-bottom: 1px solid var(--border);
   flex-wrap: wrap;
 }
-.brand { display: flex; align-items: center; gap: 10px; }
-.brand h1 { font-size: 15px; font-weight: 700; letter-spacing: 0.2px; }
+.topbar-title { display: flex; align-items: center; gap: 10px; }
+.topbar-title h1 { font-size: 15px; font-weight: 700; letter-spacing: 0.2px; }
 .badge {
   font-size: 11px;
   padding: 2px 8px;
@@ -377,7 +377,7 @@ aside {
 </head>
 <body>
 <header>
-  <div class="brand">
+  <div class="topbar-title">
     <h1>SDL Ontology Explorer</h1>
     <span class="badge" id="ont-version"></span>
     <span class="badge" style="color:var(--warn);border-color:rgba(245,158,11,0.45);">Alpha · Early Stage</span>

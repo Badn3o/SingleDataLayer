@@ -2,7 +2,7 @@
 
 > **Superando el modelo Medallion mediante Ontología Neutral, Camino de Consulta Gobernado y Lakehouse Agéntico**
 
-**Autor:** David Sanz · **Licencia:** [MIT](LICENSE) · **Versión:** 2.6.0
+**Autor:** David Sanz · **Licencia:** [MIT](LICENSE) · **Versión:** 2.7.0
 
 ---
 
