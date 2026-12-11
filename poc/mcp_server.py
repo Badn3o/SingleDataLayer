@@ -5,6 +5,7 @@ Author: David Sanz
 Exposes the Governed Query Path over Model Context Protocol (MCP) JSON-RPC 2.0:
 - resources/list & resources/read ('ontology://catalog', 'ontology://standards')
 - tools/list & tools/call ('sdl_query_objects', 'sdl_check_freshness')
+- v2.8.0 (declared in tools[]/resources[]; served on list page 2, cursor 'sdl-v2.8.0'): 'ontology://concepts' and 'sdl_trace_concept'
 - Strictly read-only: zero raw SQL tools, automatic Snapshot Pinning, RLS & PII masking.
 """
 
@@ -19,6 +20,7 @@ from typing import Any, TextIO
 
 import jsonschema
 
+from poc.archify_adapter import assert_zero_pii_or_row_leaks
 from poc.sdl_engine import (
     ExecutionContext,
     ForbiddenAccessError,
@@ -29,9 +31,23 @@ from poc.sdl_engine import (
     SDLEngine,
     SnapshotNotFoundError,
     UnauthorizedAccessError,
+    active_concept_graph,
+    governed_format_checker,
+    redact_emails,
 )
 
 ROOT = Path(__file__).resolve().parent.parent
+
+
+def _redact_tree(node: Any) -> Any:
+    """Deep copy where every string drops e-mail domains (owners of objectTypes/semanticViews, CWE-200)."""
+    if isinstance(node, dict):
+        return {key: _redact_tree(value) for key, value in node.items()}
+    if isinstance(node, list):
+        return [_redact_tree(value) for value in node]
+    if isinstance(node, str):
+        return redact_emails(node)
+    return node
 
 
 class SDLMCPServer:
@@ -72,11 +88,15 @@ class SDLMCPServer:
         self.reference_time_utc = reference_time_utc
         self._actor_call_counts: dict[str, int] = {}
 
-        self._tools_by_name: dict[str, dict[str, Any]] = {
-            tool["name"]: tool for tool in self.mcp_spec["tools"]
-        }
+        pagination: dict[str, Any] = self.mcp_spec.get("listPagination", {})
+        self._list_cursor: str = pagination.get("cursor", "")
+        first_size = pagination.get("firstPageSize")
+        if not isinstance(first_size, int) or isinstance(first_size, bool) or first_size < 0:
+            first_size = len(self.mcp_spec["tools"]) + len(self.mcp_spec["resources"])
+        self._first_page_size: int = first_size
+        self._tools_by_name: dict[str, dict[str, Any]] = {tool["name"]: tool for tool in self.mcp_spec["tools"]}
         self._input_validators: dict[str, jsonschema.Draft202012Validator] = {
-            name: jsonschema.Draft202012Validator(tool["inputSchema"])
+            name: jsonschema.Draft202012Validator(tool["inputSchema"], format_checker=governed_format_checker())
             for name, tool in self._tools_by_name.items()
         }
 
@@ -111,10 +131,35 @@ class SDLMCPServer:
         """Returns neutral ontology metadata without exposing physical storage bindings."""
         return {
             "version": self.engine.ontology["version"],
-            "objectTypes": self.engine.ontology["objectTypes"],
-            "links": self.engine.ontology.get("links", {}),
-            "semanticViews": self.engine.ontology.get("semanticViews", {}),
+            "objectTypes": _redact_tree(self.engine.ontology["objectTypes"]),
+            "links": _redact_tree(self.engine.ontology.get("links", {})),
+            "semanticViews": _redact_tree(self.engine.ontology.get("semanticViews", {})),
+            "businessConceptsSummary": self._build_concepts_summary(),
         }
+
+    def _build_concepts_summary(self) -> dict[str, Any]:
+        graph = active_concept_graph(self.engine.ontology)
+        by_kind: dict[str, int] = {}
+        for concept in graph["concepts"]:
+            by_kind[concept["kind"]] = by_kind.get(concept["kind"], 0) + 1
+        return {
+            "activeConcepts": len(graph["concepts"]),
+            "activeRelationships": len(graph["relationships"]),
+            "byKind": dict(sorted(by_kind.items())),
+        }
+
+    def _paged_list(self, params: dict[str, Any], items: list[Any], key: str) -> dict[str, Any]:
+        """MCP cursor pagination over the declared list: page 1 = v2.7.0 items (unchanged), page 2 = v2.8.0 items."""
+        first_page, second_page = items[: self._first_page_size], items[self._first_page_size :]
+        cursor = params.get("cursor")
+        if cursor is None:
+            result: dict[str, Any] = {key: first_page}
+            if second_page:
+                result["nextCursor"] = self._list_cursor
+            return result
+        if isinstance(cursor, str) and cursor and cursor == self._list_cursor:
+            return {key: second_page}
+        raise OntologyValidationError("Invalid pagination cursor")
 
     def _build_standards_mapping(self) -> dict[str, Any]:
         mappings: list[dict[str, Any]] = []
@@ -145,6 +190,10 @@ class SDLMCPServer:
             payload = self._build_neutral_catalog()
         elif uri == "ontology://standards":
             payload = self._build_standards_mapping()
+        elif uri == "ontology://concepts":
+            payload = {"version": self.engine.ontology["version"], **active_concept_graph(self.engine.ontology)}
+            # Fail-closed (same guard as Explorer/Archify): no '@', no row URIs, no physical binding tokens.
+            assert_zero_pii_or_row_leaks(payload, ontology=self.engine.ontology, redact_physical_bindings=True)
         else:
             raise OntologyValidationError(f"Unknown MCP resource URI: {uri}")
 
@@ -153,7 +202,7 @@ class SDLMCPServer:
                 {
                     "uri": uri,
                     "mimeType": "application/json",
-                    "text": json.dumps(payload, ensure_ascii=False),
+                    "text": json.dumps(payload, ensure_ascii=False, allow_nan=False),
                 }
             ]
         }
@@ -191,6 +240,8 @@ class SDLMCPServer:
                 ctx=ctx,
                 reference_time_utc=self.reference_time_utc,
             )
+        elif tool_name == "sdl_trace_concept":
+            structured = self._trace_concept(arguments, ctx)
         else:  # pragma: no cover - guarded by _tools_by_name check
             raise OntologyValidationError(f"Unsupported tool: {tool_name}")
 
@@ -198,12 +249,31 @@ class SDLMCPServer:
             "content": [
                 {
                     "type": "text",
-                    "text": json.dumps(structured, ensure_ascii=False),
+                    "text": json.dumps(structured, ensure_ascii=False, allow_nan=False),
                 }
             ],
             "structuredContent": structured,
             "isError": False,
         }
+
+    def _trace_concept(self, arguments: dict[str, Any], ctx: ExecutionContext) -> dict[str, Any]:
+        concept = self.engine.resolve_concept(arguments["concept"], ctx=ctx)
+        direction = arguments["direction"]
+        if direction == "definition":
+            result = {"conceptId": concept["id"], "direction": direction, "concept": concept}
+        else:
+            result = self.engine.trace_concept_lineage(
+                concept_id=concept["id"],
+                direction=direction,
+                max_hops=arguments.get("maxHops", 3),
+                window=arguments.get("window"),
+                snapshot_id=arguments.get("snapshotId"),
+                branch=arguments.get("branch", "main"),
+                ctx=ctx,
+            )
+        # Fail-closed (same guard as ontology://concepts): a physical token surfaces as sanitized -32603.
+        assert_zero_pii_or_row_leaks(result, ontology=self.engine.ontology, redact_physical_bindings=True)
+        return result
 
     def handle_request(
         self,
@@ -246,11 +316,11 @@ class SDLMCPServer:
             elif method == "ping":
                 result = {}
             elif method == "resources/list":
-                result = {"resources": self.mcp_spec["resources"]}
+                result = self._paged_list(params, self.mcp_spec["resources"], "resources")
             elif method == "resources/read":
                 result = self._handle_resources_read(params)
             elif method == "tools/list":
-                result = {"tools": self.mcp_spec["tools"]}
+                result = self._paged_list(params, self.mcp_spec["tools"], "tools")
             elif method == "tools/call":
                 result = self._handle_tools_call(params, active_ctx)
             else:
@@ -357,7 +427,10 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     server = create_default_server(tenant_id=args.tenant_id, actor_id=args.actor_id)
-    server.serve_stdio()
+    try:
+        server.serve_stdio()
+    finally:
+        server.engine.close()
     return 0
 
 

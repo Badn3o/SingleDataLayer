@@ -29,6 +29,7 @@ from poc.archify_adapter import (
     ArchifyProjectionError,
     _extract_domain_slug,
     assert_zero_pii_or_row_leaks,
+    generate_concept_graph_projection,
     load_validated_ontology,
 )
 from poc.sdl_engine import primary_key_parts, validate_ontology_invariants
@@ -57,6 +58,7 @@ def build_explorer_payload(
     semantic_views_raw: dict[str, Any] = ont.get("semanticViews", {})
 
     primary_env = next(iter(bindings_raw.values()), {}) if bindings_raw else {}
+    concept_graph = generate_concept_graph_projection(ont, schema_path=schema_path)
 
     groups_out: dict[str, dict[str, str]] = {}
     for gid, gdef in groups_raw.items():
@@ -205,6 +207,8 @@ def build_explorer_payload(
         "entities": entities_out,
         "links": links_out,
         "semanticViews": views_out,
+        "businessConcepts": concept_graph["concepts"],
+        "conceptRelationships": concept_graph["relationships"],
     }
     assert_zero_pii_or_row_leaks(payload, ontology=ont, redact_physical_bindings=True)
     return payload
@@ -213,7 +217,13 @@ def build_explorer_payload(
 def _safe_json_for_html_script(data: dict[str, Any]) -> str:
     """Serializes JSON escaping closing tags and HTML comment sequences to prevent script breakouts."""
     raw = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
-    return raw.replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
+    return (
+        raw.replace("<", "\\u003c")
+        .replace(">", "\\u003e")
+        .replace("&", "\\u0026")
+        .replace("\u2028", "\\u2028")
+        .replace("\u2029", "\\u2029")
+    )
 
 
 _EXPLORER_HTML_TEMPLATE = """<!DOCTYPE html>
@@ -268,7 +278,7 @@ header {
   color: var(--accent);
 }
 .badge-ok { color: var(--ok); border-color: rgba(16,185,129,0.4); }
-. badge-warn { color: var(--warn); border-color: rgba(245,158,11,0.4); }
+.badge-warn { color: var(--warn); border-color: rgba(245,158,11,0.4); }
 .badge-danger { color: var(--danger); border-color: rgba(244,63,94,0.4); }
 .controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 input[type="search"], input[type="text"], select {
@@ -433,6 +443,7 @@ aside {
       <div class="sim-output" id="gs1-result"></div>
     </div>
     <div class="card" id="views-panel"></div>
+    <div class="card" id="concepts-panel"></div>
   </aside>
 </main>
 <script id="sdl-catalog-payload" type="application/json">__JSON_PAYLOAD__</script>
@@ -796,9 +807,51 @@ aside {
     document.getElementById("gs1-result").textContent = res.msg;
   }
 
+  function renderConceptsPanel() {
+    // Active businessConcepts / conceptRelationships only; DOM built only via createElement + textContent.
+    const cp = document.getElementById("concepts-panel");
+    while (cp.firstChild) cp.removeChild(cp.firstChild);
+    cp.appendChild(el("h3", "", "Conceptos de Negocio"));
+    const concepts = DATA.businessConcepts || [];
+    const relationships = DATA.conceptRelationships || [];
+    const ent = DATA.entities.find(function (e) { return e.id === selectedId; });
+    const inGroup = ent ? concepts.filter(function (c) { return c.group === ent.group; }) : [];
+    const shown = inGroup.length ? inGroup : concepts;
+    if (!shown.length) {
+      cp.appendChild(el("div", "sub", "Sin conceptos de negocio activos."));
+      return;
+    }
+    const byId = {};
+    concepts.forEach(function (c) { byId[c.id] = c; });
+    const shownIds = new Set(shown.map(function (c) { return c.id; }));
+    shown.forEach(function (c) {
+      const item = el("div", "prop-row");
+      const box = el("div", "");
+      box.appendChild(el("strong", "", c.label));
+      box.appendChild(el("span", "badge", c.kind));
+      box.appendChild(el("div", "sub", c.description));
+      if (c.synonyms && c.synonyms.length) box.appendChild(el("div", "sub", "Sinónimos: " + c.synonyms.join(", ")));
+      if (c.formula) box.appendChild(el("div", "sub", "Fórmula: " + c.formula));
+      item.appendChild(box);
+      cp.appendChild(item);
+    });
+    const rels = relationships.filter(function (r) { return shownIds.has(r.source) || shownIds.has(r.target); });
+    if (rels.length) {
+      cp.appendChild(el("h3", "", "Relaciones entre Conceptos"));
+      rels.forEach(function (r) {
+        const src = byId[r.source] ? byId[r.source].label : r.source;
+        const tgt = byId[r.target] ? byId[r.target].label : r.target;
+        const row = el("div", "sub", src + " —" + (r.label || r.type) + "→ " + tgt);
+        if (r.rationale) row.title = r.rationale;
+        cp.appendChild(row);
+      });
+    }
+  }
+
   function renderAll() {
     renderGraph();
     renderSidebar();
+    renderConceptsPanel();
     updateGs1Box();
   }
 

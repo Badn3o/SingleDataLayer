@@ -2,7 +2,7 @@
 
 > **Superando el modelo Medallion mediante Ontología Neutral, Camino de Consulta Gobernado y Lakehouse Agéntico**
 
-**Autor:** David Sanz · **Licencia:** [MIT](LICENSE) · **Versión:** 2.7.0
+**Autor:** David Sanz · **Licencia:** [MIT](LICENSE) · **Versión:** 2.8.0
 
 ---
 
@@ -26,7 +26,7 @@ flowchart LR
 
     subgraph GOV["Núcleo de Gobierno y Semántica"]
         S2["Governed Query Path\n(ObjectQuery · RLS/CLS · PII · FinOps)"]
-        S3["Ontología Neutral\n(E, R, B, S, G, V)"]
+        S3["Ontología Neutral\n(E, R, B, S, G, V, K, C)"]
     end
 
     subgraph EXP["Explotación Unificada"]
@@ -67,6 +67,7 @@ flowchart LR
 | [`docs/11-gobierno-computacional-dama.md`](docs/11-gobierno-computacional-dama.md) | **Gobierno DAMA (Pilar 4)** | Mapeo completo de las 11 áreas DAMA-DMBOK2 a SDL / Agentic SPOT, *Policy-as-Code*, Consejo Federado vs. CI/CD, Sandbox ML y GDPR (*crypto-shredding*). |
 | [`docs/12-ontologia-visible-archify.md`](docs/12-ontologia-visible-archify.md) | **Ontología Visible (Archify)** | Proyección derivada de solo lectura hacia Archify IR (`erd`, `lifecycle`, `architecture`, `sequence`/`waterfall`, *Explainers*, PR diffs y *Code Analysis*), escenarios de encaje y líneas rojas *Zero-PII*. |
 | [`docs/13-explorador-operativo-e-inspector.md`](docs/13-explorador-operativo-e-inspector.md) | **Explorer `file://` *(Alpha)* e Inspector CLI** | Explorador interactivo autocontenido en **etapa temprana (*Alpha* experimental)** (`file://`, doble lente Negocio/Gobernanza, cero `npm`, cero sockets), Inspector CLI *in-process*, invariantes referenciales cruzados y validación GS1 módulo-10. |
+| [`docs/14-business-ontology-e-interoperabilidad.md`](docs/14-business-ontology-e-interoperabilidad.md) | **Business Ontology e Interoperabilidad (v2.8.0)** | Capa de significado gobernado $\mathcal{O}=(E,R,B,S,G,V,K,C)$ (`businessConcepts`, `conceptRelationships`), invariantes anti-deriva, linaje causal acotado, MCP `ontology://concepts` / `sdl_trace_concept` y puente determinista con Snowflake Horizon (`SELECT SYSTEM$...`, reconciliación de deriva). |
 | [`docs/manual-single-data-layer.md`](docs/manual-single-data-layer.md) | **Edición Consolidada** | Documento núcleo unificado para lectura continua o exportación académica. |
 
 ### 2. Contratos, Esquemas, SQL y Ejemplos
@@ -82,6 +83,7 @@ flowchart LR
 | [`sql/01-iceberg-ddl.sql`](sql/01-iceberg-ddl.sql) | DDL Apache Iceberg | Creación de *namespaces*, tablas con *hidden partitioning*, `write.wap.enabled = true` y tabla de trazas `agent_traces`. |
 | [`sql/02-wap-and-maintenance.sql`](sql/02-wap-and-maintenance.sql) | SQL Operativo / WAP | Flujo *Write-Audit-Publish* (`CREATE BRANCH`, `fast_forward`, `cherrypick_snapshot`), *Tags* y procedimientos `CALL sdl.system.*`. |
 | [`sql/03-streaming-cdc-and-bi-views.sql`](sql/03-streaming-cdc-and-bi-views.sql) | SQL CDC y Vistas BI | Tabla Iceberg `merge-on-read` para streaming CDC, rama de cuarentena y proyección `sv_daily_orders_by_tenant`. |
+| [`poc/snowflake_ontology_bridge.py`](poc/snowflake_ontology_bridge.py) | Puente Snowflake (Python, offline) | Egress `compile_sdl_to_snowflake_sql` (solo `SELECT SYSTEM$*_ONTOLOGY_*`) e Ingress `reconcile_snowflake_graph_with_sdl` (deriva de definición, fórmula, representaciones huérfanas y nodos fuera de Git). |
 | [`poc/`](poc/README.md) | PoC Ejecutable (Python) | Implementación local (`sdl_engine.py`, `mcp_server.py`, `archify_adapter.py`, `test_sdl_poc.py`) con RLS, PII masking, *BatchExport*, *Snapshot Pinning*, WAP, servidor MCP y compilador Archify IR. |
 
 ---

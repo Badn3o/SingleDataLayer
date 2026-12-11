@@ -25,6 +25,7 @@ import jsonschema
 from poc.archify_adapter import DEFAULT_ONTOLOGY_PATH, DEFAULT_ONTOLOGY_SCHEMA_PATH
 from poc.mcp_server import SDLMCPServer
 from poc.ontology_explorer import generate_explorer_html
+from poc.snowflake_ontology_bridge import BridgeError, compile_sdl_to_snowflake_sql
 from poc.sdl_engine import (
     ExecutionContext,
     OntologyValidationError,
@@ -82,7 +83,7 @@ def run_validate(ontology_path: Path, schema_path: Path) -> tuple[int, dict[str,
 
     schema_errors = [
         {"path": ".".join(str(p) for p in err.absolute_path) or "<root>", "message": err.message}
-        for err in jsonschema.Draft202012Validator(schema).iter_errors(raw)
+        for err in jsonschema.Draft202012Validator(schema, format_checker=jsonschema.FormatChecker()).iter_errors(raw)
     ]
     invariant_issues = [
         {"code": iss.code, "path": iss.path, "message": iss.message}
@@ -90,6 +91,11 @@ def run_validate(ontology_path: Path, schema_path: Path) -> tuple[int, dict[str,
     ]
 
     valid = len(schema_errors) == 0 and len(invariant_issues) == 0
+    concepts_summary = _summarize_concepts(raw)
+    egress_dry_run: dict[str, Any] | None = None
+    if valid and concepts_summary["conceptCount"] > 0:
+        egress_dry_run = _egress_dry_run(raw)
+        valid = egress_dry_run["ok"]
     report = {
         "valid": valid,
         "version": raw.get("version"),
@@ -99,8 +105,39 @@ def run_validate(ontology_path: Path, schema_path: Path) -> tuple[int, dict[str,
         "schemaErrors": schema_errors,
         "invariantIssues": invariant_issues,
         "gs1SelfTestOk": validate_gs1_identifier("4006381333931", "GTIN"),
+        "businessConcepts": concepts_summary,
+        "snowflakeEgressDryRun": egress_dry_run,
     }
     return (0 if valid else 1), report
+
+
+def _summarize_concepts(raw: dict[str, Any]) -> dict[str, Any]:
+    concepts = raw.get("businessConcepts") or {}
+    relationships = raw.get("conceptRelationships") or {}
+    by_kind: dict[str, int] = {}
+    by_status: dict[str, int] = {}
+    for cdef in concepts.values() if isinstance(concepts, dict) else []:
+        by_kind[str(cdef.get("kind"))] = by_kind.get(str(cdef.get("kind")), 0) + 1
+        by_status[str(cdef.get("lifecycleStatus"))] = by_status.get(str(cdef.get("lifecycleStatus")), 0) + 1
+    return {
+        "conceptCount": sum(by_kind.values()),
+        "byKind": dict(sorted(by_kind.items())),
+        "byLifecycleStatus": dict(sorted(by_status.items())),
+        "relationshipCount": len(relationships) if isinstance(relationships, dict) else 0,
+    }
+
+
+def _egress_dry_run(raw: dict[str, Any]) -> dict[str, Any]:
+    """Compiles the Snowflake egress plan in memory (never executed) for every bindings environment."""
+    try:
+        plans = {env: compile_sdl_to_snowflake_sql(raw, binding_env=env) for env in sorted(raw["bindings"])}
+    except BridgeError as exc:
+        return {"ok": False, "error": str(exc)}
+    return {
+        "ok": True,
+        "statementCount": {env: plan["statementCount"] for env, plan in plans.items()},
+        "sha256": {env: plan["sha256"] for env, plan in plans.items()},
+    }
 
 
 def run_simulate(
@@ -118,6 +155,22 @@ def run_simulate(
         engine = SDLEngine(ontology_path=ontology_path, schema_path=schema_path, binding_env=binding_env)
     except OntologyValidationError as exc:
         return 1, {"error": str(exc)}
+    try:
+        return _simulate_with_engine(engine, entity=entity, actor_id=actor_id, tenant_id=tenant_id,
+                                     permissions=permissions, with_window=with_window)
+    finally:
+        engine.close()
+
+
+def _simulate_with_engine(
+    engine: SDLEngine,
+    *,
+    entity: str,
+    actor_id: str,
+    tenant_id: str,
+    permissions: set[str],
+    with_window: bool,
+) -> tuple[int, dict[str, Any]]:
     synthetic_rows = _build_synthetic_seed(engine.ontology, engine.binding_env)
     for obj_name, rows in synthetic_rows.items():
         engine.snapshots["snap_001"][obj_name] = rows
@@ -186,7 +239,6 @@ def run_simulate(
         "freshnessResponse": fresh_resp,
     }
     has_error = "error" in (query_resp or {})
-    engine.conn.close()
     return (1 if has_error else 0), output
 
 

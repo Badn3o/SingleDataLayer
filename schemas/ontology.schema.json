@@ -4,7 +4,12 @@
   "title": "SDL Neutral Ontology Schema",
   "description": "Esquema formal para validar artefactos Ontology-as-Code de una arquitectura Single Data Layer (SDL).",
   "type": "object",
-  "required": ["version", "objectTypes", "links", "bindings"],
+  "required": [
+    "version",
+    "objectTypes",
+    "links",
+    "bindings"
+  ],
   "additionalProperties": false,
   "properties": {
     "version": {
@@ -16,40 +21,78 @@
       "minProperties": 1,
       "additionalProperties": {
         "type": "object",
-        "required": ["label", "owner", "freshnessSlaMinutes", "primaryKey", "properties"],
+        "required": [
+          "label",
+          "owner",
+          "freshnessSlaMinutes",
+          "primaryKey",
+          "properties"
+        ],
         "additionalProperties": false,
         "properties": {
-          "label": { "type": "string", "minLength": 1 },
-          "description": { "type": "string" },
+          "label": {
+            "type": "string",
+            "minLength": 1
+          },
+          "description": {
+            "type": "string"
+          },
           "group": {
             "type": "string",
             "minLength": 1,
             "description": "Identificador opcional del bloque funcional (declarado en groups) para particionado visual a escala."
           },
-          "owner": { "type": "string", "format": "email" },
+          "owner": {
+            "type": "string",
+            "format": "email"
+          },
           "status": {
             "type": "string",
-            "enum": ["healthy", "degraded", "deprecated"],
+            "enum": [
+              "healthy",
+              "degraded",
+              "deprecated"
+            ],
             "default": "healthy"
           },
-          "sunsetDate": { "type": "string", "format": "date" },
-          "freshnessSlaMinutes": { "type": "integer", "minimum": 1 },
-          "largeTable": { "type": "boolean", "default": false },
+          "sunsetDate": {
+            "type": "string",
+            "format": "date"
+          },
+          "freshnessSlaMinutes": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "largeTable": {
+            "type": "boolean",
+            "default": false
+          },
           "primaryKey": {
             "oneOf": [
-              { "type": "string", "minLength": 1 },
+              {
+                "type": "string",
+                "minLength": 1
+              },
               {
                 "type": "array",
                 "minItems": 2,
                 "uniqueItems": true,
-                "items": { "type": "string", "minLength": 1 }
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                }
               }
             ],
             "description": "Clave simple (string) o compuesta (array de al menos 2 propiedades distintas)."
           },
           "temporalMode": {
             "type": "string",
-            "enum": ["current_state", "scd_type_2", "bitemporal", "append_only"],
+            "enum": [
+              "current_state",
+              "scd_type_2",
+              "bitemporal",
+              "append_only"
+            ],
             "default": "current_state",
             "description": "Estrategia temporal de la entidad en el sustrato único."
           },
@@ -70,11 +113,19 @@
           },
           "rlsPolicy": {
             "type": "object",
-            "required": ["tenantProperty", "required"],
+            "required": [
+              "tenantProperty",
+              "required"
+            ],
             "additionalProperties": false,
             "properties": {
-              "tenantProperty": { "type": "string", "minLength": 1 },
-              "required": { "type": "boolean" }
+              "tenantProperty": {
+                "type": "string",
+                "minLength": 1
+              },
+              "required": {
+                "type": "boolean"
+              }
             }
           },
           "properties": {
@@ -82,55 +133,121 @@
             "minProperties": 1,
             "additionalProperties": {
               "type": "object",
-              "required": ["type", "sensitivity"],
+              "required": [
+                "type",
+                "sensitivity"
+              ],
               "additionalProperties": false,
               "properties": {
                 "type": {
                   "type": "string",
-                  "enum": ["string", "integer", "number", "boolean", "date", "timestamp", "documentRef"]
+                  "enum": [
+                    "string",
+                    "integer",
+                    "number",
+                    "boolean",
+                    "date",
+                    "timestamp",
+                    "documentRef"
+                  ]
                 },
                 "sensitivity": {
                   "type": "string",
-                  "enum": ["public", "internal", "confidential", "pii"]
+                  "enum": [
+                    "public",
+                    "internal",
+                    "confidential",
+                    "pii"
+                  ]
                 },
                 "maskingPolicy": {
                   "type": "string",
-                  "enum": ["none", "hash", "redact", "partial"],
+                  "enum": [
+                    "none",
+                    "hash",
+                    "redact",
+                    "partial"
+                  ],
                   "default": "none"
                 },
-                "deprecated": { "type": "boolean", "default": false },
-                "sunsetDate": { "type": "string", "format": "date" },
+                "deprecated": {
+                  "type": "boolean",
+                  "default": false
+                },
+                "sunsetDate": {
+                  "type": "string",
+                  "format": "date"
+                },
                 "vectorIndex": {
                   "type": "object",
-                  "required": ["indexName", "embeddingModel", "preRetrievalRls"],
+                  "required": [
+                    "indexName",
+                    "embeddingModel",
+                    "preRetrievalRls"
+                  ],
                   "additionalProperties": false,
                   "properties": {
-                    "indexName": { "type": "string", "minLength": 1 },
-                    "embeddingModel": { "type": "string", "minLength": 1 },
-                    "dimensions": { "type": "integer", "minimum": 1 },
+                    "indexName": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "embeddingModel": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "dimensions": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
                     "chunkMetadataFields": {
                       "type": "array",
                       "minItems": 1,
                       "uniqueItems": true,
-                      "items": { "type": "string", "minLength": 1 }
+                      "items": {
+                        "type": "string",
+                        "minLength": 1
+                      }
                     },
-                    "preRetrievalRls": { "type": "boolean", "const": true },
-                    "purgeOnErasure": { "type": "boolean", "default": true }
+                    "preRetrievalRls": {
+                      "type": "boolean",
+                      "const": true
+                    },
+                    "purgeOnErasure": {
+                      "type": "boolean",
+                      "default": true
+                    }
                   }
                 },
                 "standard": {
                   "type": "object",
-                  "required": ["system", "term", "match"],
+                  "required": [
+                    "system",
+                    "term",
+                    "match"
+                  ],
                   "additionalProperties": false,
                   "properties": {
                     "system": {
                       "type": "string",
-                      "enum": ["schema.org", "GS1", "GS1-EPCIS", "ISO", "FHIR"]
+                      "enum": [
+                        "schema.org",
+                        "GS1",
+                        "GS1-EPCIS",
+                        "ISO",
+                        "FHIR"
+                      ]
                     },
-                    "term": { "type": "string", "minLength": 1 },
+                    "term": {
+                      "type": "string",
+                      "minLength": 1
+                    },
                     "match": {
                       "type": "string",
-                      "enum": ["exact", "approximate", "related"]
+                      "enum": [
+                        "exact",
+                        "approximate",
+                        "related"
+                      ]
                     }
                   }
                 }
@@ -140,12 +257,22 @@
         },
         "if": {
           "properties": {
-            "temporalMode": { "enum": ["scd_type_2", "bitemporal"] }
+            "temporalMode": {
+              "enum": [
+                "scd_type_2",
+                "bitemporal"
+              ]
+            }
           },
-          "required": ["temporalMode"]
+          "required": [
+            "temporalMode"
+          ]
         },
         "then": {
-          "required": ["validFromProperty", "validToProperty"]
+          "required": [
+            "validFromProperty",
+            "validToProperty"
+          ]
         }
       }
     },
@@ -153,27 +280,63 @@
       "type": "object",
       "additionalProperties": {
         "type": "object",
-        "required": ["source", "target", "cardinality", "joinKeys", "measuredCoverage", "temporalWindow"],
+        "required": [
+          "source",
+          "target",
+          "cardinality",
+          "joinKeys",
+          "measuredCoverage",
+          "temporalWindow"
+        ],
         "additionalProperties": false,
         "properties": {
-          "source": { "type": "string", "minLength": 1 },
-          "target": { "type": "string", "minLength": 1 },
+          "source": {
+            "type": "string",
+            "minLength": 1
+          },
+          "target": {
+            "type": "string",
+            "minLength": 1
+          },
           "cardinality": {
             "type": "string",
-            "enum": ["1:1", "1:N", "N:1", "N:M"]
+            "enum": [
+              "1:1",
+              "1:N",
+              "N:1",
+              "N:M"
+            ]
           },
           "joinKeys": {
             "type": "object",
-            "required": ["source", "target"],
+            "required": [
+              "source",
+              "target"
+            ],
             "additionalProperties": false,
             "properties": {
-              "source": { "type": "string", "minLength": 1 },
-              "target": { "type": "string", "minLength": 1 }
+              "source": {
+                "type": "string",
+                "minLength": 1
+              },
+              "target": {
+                "type": "string",
+                "minLength": 1
+              }
             }
           },
-          "measuredCoverage": { "type": "number", "minimum": 0, "maximum": 1 },
-          "temporalWindow": { "type": "string", "minLength": 1 },
-          "note": { "type": "string" }
+          "measuredCoverage": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "temporalWindow": {
+            "type": "string",
+            "minLength": 1
+          },
+          "note": {
+            "type": "string"
+          }
         }
       }
     },
@@ -183,49 +346,113 @@
         "type": "object",
         "additionalProperties": {
           "type": "object",
-          "required": ["catalog", "namespace", "table", "freshnessColumn", "columns"],
+          "required": [
+            "catalog",
+            "namespace",
+            "table",
+            "freshnessColumn",
+            "columns"
+          ],
           "additionalProperties": false,
           "properties": {
-            "catalog": { "type": "string", "minLength": 1 },
-            "namespace": { "type": "string", "minLength": 1 },
-            "table": { "type": "string", "minLength": 1 },
+            "catalog": {
+              "type": "string",
+              "minLength": 1
+            },
+            "namespace": {
+              "type": "string",
+              "minLength": 1
+            },
+            "table": {
+              "type": "string",
+              "minLength": 1
+            },
             "freshnessColumn": {
               "anyOf": [
-                { "type": "string", "minLength": 1 },
-                { "type": "null" }
+                {
+                  "type": "string",
+                  "minLength": 1
+                },
+                {
+                  "type": "null"
+                }
               ],
               "description": "Columna temporal de frescura, o null en maestras sin columna temporal."
             },
             "partitionColumns": {
               "type": "array",
-              "items": { "type": "string", "minLength": 1 }
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
             },
             "columns": {
               "type": "object",
-              "additionalProperties": { "type": "string", "minLength": 1 }
+              "additionalProperties": {
+                "type": "string",
+                "minLength": 1
+              }
             },
             "unbound": {
               "type": "array",
-              "items": { "type": "string", "minLength": 1 }
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
             },
             "unboundEvidence": {
               "type": "object",
-              "propertyNames": { "minLength": 1 },
+              "propertyNames": {
+                "minLength": 1
+              },
               "additionalProperties": {
                 "type": "object",
-                "required": ["reason", "source", "measuredOn"],
+                "required": [
+                  "reason",
+                  "source",
+                  "measuredOn"
+                ],
                 "additionalProperties": false,
                 "properties": {
-                  "reason": { "type": "string", "minLength": 1 },
-                  "source": { "type": "string", "minLength": 1 },
-                  "measuredOn": { "type": "string", "format": "date" },
-                  "rows": { "type": "integer", "minimum": 0 },
-                  "informed": { "type": "integer", "minimum": 0 },
-                  "distinct": { "type": "integer", "minimum": 0 },
-                  "wellFormed": { "type": "integer", "minimum": 0 },
-                  "wellFormedRule": { "type": "string", "minLength": 1 },
-                  "scope": { "type": "string", "minLength": 1 },
-                  "note": { "type": "string" }
+                  "reason": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "source": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "measuredOn": {
+                    "type": "string",
+                    "format": "date"
+                  },
+                  "rows": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "informed": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "distinct": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "wellFormed": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "wellFormedRule": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "scope": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "note": {
+                    "type": "string"
+                  }
                 }
               }
             }
@@ -237,60 +464,115 @@
       "type": "object",
       "additionalProperties": {
         "type": "object",
-        "required": ["owner", "grain", "metrics"],
+        "required": [
+          "owner",
+          "grain",
+          "metrics"
+        ],
         "anyOf": [
-          { "required": ["baseObjectType"] },
-          { "required": ["sourceObjectTypes"] }
+          {
+            "required": [
+              "baseObjectType"
+            ]
+          },
+          {
+            "required": [
+              "sourceObjectTypes"
+            ]
+          }
         ],
         "additionalProperties": false,
         "properties": {
-          "baseObjectType": { "type": "string", "minLength": 1 },
+          "baseObjectType": {
+            "type": "string",
+            "minLength": 1
+          },
           "sourceObjectTypes": {
             "type": "array",
             "minItems": 1,
             "uniqueItems": true,
-            "items": { "type": "string", "minLength": 1 }
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
           },
           "joinLinks": {
             "type": "array",
             "minItems": 1,
             "uniqueItems": true,
-            "items": { "type": "string", "minLength": 1 }
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
           },
-          "description": { "type": "string" },
-          "owner": { "type": "string", "format": "email" },
+          "description": {
+            "type": "string"
+          },
+          "owner": {
+            "type": "string",
+            "format": "email"
+          },
           "grain": {
             "type": "array",
             "minItems": 1,
-            "items": { "type": "string", "minLength": 1 }
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
           },
-          "materialized": { "type": "boolean", "default": false },
-          "refreshSlaMinutes": { "type": "integer", "minimum": 1 },
+          "materialized": {
+            "type": "boolean",
+            "default": false
+          },
+          "refreshSlaMinutes": {
+            "type": "integer",
+            "minimum": 1
+          },
           "metrics": {
             "type": "object",
             "minProperties": 1,
             "additionalProperties": {
               "type": "object",
-              "required": ["fn", "expression"],
+              "required": [
+                "fn",
+                "expression"
+              ],
               "additionalProperties": false,
               "properties": {
                 "fn": {
                   "type": "string",
-                  "enum": ["count", "count_distinct", "sum", "avg", "min", "max"]
+                  "enum": [
+                    "count",
+                    "count_distinct",
+                    "sum",
+                    "avg",
+                    "min",
+                    "max"
+                  ]
                 },
-                "expression": { "type": "string", "minLength": 1 }
+                "expression": {
+                  "type": "string",
+                  "minLength": 1
+                }
               }
             }
           }
         },
         "if": {
           "properties": {
-            "sourceObjectTypes": { "type": "array", "minItems": 2 }
+            "sourceObjectTypes": {
+              "type": "array",
+              "minItems": 2
+            }
           },
-          "required": ["sourceObjectTypes"]
+          "required": [
+            "sourceObjectTypes"
+          ]
         },
         "then": {
-          "required": ["joinLinks"]
+          "required": [
+            "joinLinks"
+          ]
         }
       }
     },
@@ -299,11 +581,267 @@
       "description": "Agrupaciones funcionales opcionales para navegación jerárquica de ontologías extensas.",
       "additionalProperties": {
         "type": "object",
-        "required": ["label"],
+        "required": [
+          "label"
+        ],
         "additionalProperties": false,
         "properties": {
-          "label": { "type": "string", "minLength": 1 },
-          "description": { "type": "string" }
+          "label": {
+            "type": "string",
+            "minLength": 1
+          },
+          "description": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "businessConcepts": {
+      "type": "object",
+      "description": "K: conceptos de negocio gobernados (v2.8.0). Opcional y retrocompatible.",
+      "propertyNames": {
+        "pattern": "^[A-Za-z][A-Za-z0-9_]*$"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "required": [
+          "kind",
+          "label",
+          "description",
+          "owner",
+          "group",
+          "lifecycleStatus"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "term",
+              "metric",
+              "entity",
+              "dimension",
+              "policy"
+            ]
+          },
+          "label": {
+            "type": "string",
+            "minLength": 1
+          },
+          "description": {
+            "type": "string",
+            "minLength": 1
+          },
+          "owner": {
+            "type": "string",
+            "format": "email"
+          },
+          "group": {
+            "type": "string",
+            "minLength": 1
+          },
+          "lifecycleStatus": {
+            "type": "string",
+            "enum": [
+              "draft",
+              "active",
+              "deprecated"
+            ]
+          },
+          "synonyms": {
+            "type": "array",
+            "uniqueItems": true,
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "exclusions": {
+            "type": "array",
+            "uniqueItems": true,
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "formula": {
+            "type": "string",
+            "minLength": 1
+          },
+          "representation": {
+            "oneOf": [
+              {
+                "type": "object",
+                "required": [
+                  "targetKind",
+                  "objectType"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "targetKind": {
+                    "const": "objectType"
+                  },
+                  "objectType": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              },
+              {
+                "type": "object",
+                "required": [
+                  "targetKind",
+                  "objectType",
+                  "property"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "targetKind": {
+                    "const": "property"
+                  },
+                  "objectType": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "property": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              },
+              {
+                "type": "object",
+                "required": [
+                  "targetKind",
+                  "semanticView",
+                  "metric"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "targetKind": {
+                    "const": "semanticMetric"
+                  },
+                  "semanticView": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "metric": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              }
+            ]
+          }
+        },
+        "if": {
+          "properties": {
+            "kind": {
+              "const": "metric"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        "then": true,
+        "else": {
+          "not": {
+            "anyOf": [
+              {
+                "required": [
+                  "formula"
+                ]
+              },
+              {
+                "required": [
+                  "exclusions"
+                ]
+              }
+            ]
+          }
+        }
+      }
+    },
+    "conceptRelationships": {
+      "type": "object",
+      "description": "C: grafo epistemológico/causal dirigido entre businessConcepts (separado de links).",
+      "propertyNames": {
+        "pattern": "^[A-Za-z][A-Za-z0-9_]*$"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "required": [
+          "source",
+          "target",
+          "type",
+          "lifecycleStatus"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "source": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_]*$"
+          },
+          "target": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_]*$"
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "has_variant",
+              "has_part",
+              "is_a",
+              "derives",
+              "measures",
+              "identified_by",
+              "classifies",
+              "applies_to",
+              "scopes",
+              "equivalent_to",
+              "related_to",
+              "custom"
+            ]
+          },
+          "label": {
+            "type": "string",
+            "minLength": 1
+          },
+          "lifecycleStatus": {
+            "type": "string",
+            "enum": [
+              "draft",
+              "active",
+              "deprecated"
+            ]
+          },
+          "rationale": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "if": {
+          "properties": {
+            "type": {
+              "const": "custom"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        "then": {
+          "required": [
+            "label"
+          ]
+        },
+        "else": {
+          "not": {
+            "required": [
+              "label"
+            ]
+          }
         }
       }
     }

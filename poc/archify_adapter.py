@@ -28,7 +28,7 @@ from typing import Any, Iterable
 import jsonschema
 from referencing import Registry, Resource
 
-from poc.sdl_engine import primary_key_parts
+from poc.sdl_engine import active_concept_graph, governed_format_checker, primary_key_parts, validate_concept_invariants
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_ONTOLOGY_PATH = ROOT / "examples" / "ontology.example.json"
@@ -154,8 +154,43 @@ def load_validated_ontology(
 
     resolved_schema_path = schema_path or DEFAULT_ONTOLOGY_SCHEMA_PATH
     schema = json.loads(resolved_schema_path.read_text(encoding="utf-8"))
-    jsonschema.Draft202012Validator(schema).validate(ont_data)
+    jsonschema.Draft202012Validator(schema, format_checker=governed_format_checker()).validate(ont_data)
     return ont_data
+
+
+def assert_concepts_free_of_physical_tokens(ontology: dict[str, Any]) -> None:
+    """
+    Case-insensitive guard over active business-concept vocabulary (label, synonyms, description, formula,
+    exclusions) and active relationship label/rationale: SQL identifiers are case-insensitive, so a synonym
+    GROSS_TOTAL discloses column gross_total and SDL.COMMERCE.ORDERS discloses the table FQN.
+    Scoped to concepts so logical entity names such as Item00 (table item00) remain valid.
+    """
+    tokens = {t.casefold() for t in extract_physical_binding_tokens(ontology)}
+    if not tokens:
+        return
+    graph = active_concept_graph(ontology)
+    sources: list[tuple[str, list[str]]] = [
+        (
+            f"business concept '{concept['id']}'",
+            [concept["label"], *concept["synonyms"], concept.get("description", ""),
+             concept.get("formula", ""), *concept.get("exclusions", [])],
+        )
+        for concept in graph["concepts"]
+    ]
+    sources.extend(
+        (f"concept relationship '{rel['id']}'", [rel.get("label") or "", rel.get("rationale") or ""])
+        for rel in graph["relationships"]
+    )
+    for where, texts in sources:
+        for text in texts:
+            words: set[str] = set()
+            for raw in re.findall(r"[A-Za-z0-9_.]+", str(text)):
+                word = raw.strip(".").casefold()
+                words.add(word)
+                words.update(word.split("."))
+            leaked = sorted(words & tokens)
+            if leaked:
+                raise ArchifyProjectionError(f"Physical storage binding token leaked via {where}: '{leaked[0]}'")
 
 
 def assert_zero_pii_or_row_leaks(
@@ -195,6 +230,9 @@ def assert_zero_pii_or_row_leaks(
                     f"Physical storage binding token leaked into neutral projection: '{phys_token}'"
                 )
 
+    if redact_physical_bindings and ontology is not None:
+        assert_concepts_free_of_physical_tokens(ontology)
+
     if forbidden_literals is not None:
         for literal in forbidden_literals:
             token = str(literal).strip()
@@ -202,6 +240,28 @@ def assert_zero_pii_or_row_leaks(
                 raise ArchifyProjectionError(
                     f"Business data or PII literal leaked into Archify IR: '{token}'"
                 )
+
+
+def generate_concept_graph_projection(
+    ontology: dict[str, Any] | Path | None = None,
+    schema_path: Path | None = None,
+) -> dict[str, Any]:
+    """
+    Derived read-only metadata of active businessConcepts and conceptRelationships (v2.8.0).
+    Guarantees zero emails, zero physical binding tokens and zero draft/deprecated concepts.
+    """
+    ont = load_validated_ontology(ontology, schema_path=schema_path)
+    issues = validate_concept_invariants(ont)
+    if issues:
+        raise ArchifyProjectionError(f"Cannot project concepts with invariant errors: [{issues[0].code}] {issues[0].path}")
+    graph = active_concept_graph(ont)
+    concepts = ont.get("businessConcepts") or {}
+    relationships = ont.get("conceptRelationships") or {}
+    hidden = [cid for cid, c in concepts.items() if c["lifecycleStatus"] != "active"]
+    hidden += [str(concepts[cid]["label"]) for cid in hidden if cid in concepts]
+    hidden += [rid for rid, r in relationships.items() if r["lifecycleStatus"] != "active"]
+    assert_zero_pii_or_row_leaks(graph, forbidden_literals=hidden, ontology=ont, redact_physical_bindings=True)
+    return graph
 
 
 def _format_property_type(

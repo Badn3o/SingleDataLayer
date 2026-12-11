@@ -151,3 +151,114 @@ export interface DataConnector {
   fetch(query: ObjectQuery, ctx: ExecutionContext): Promise<ConnectorResult<ObjectSet>>;
   exportBatch(query: BatchExportQuery, ctx: ExecutionContext): Promise<ConnectorResult<BatchExportStream>>;
 }
+
+// ---------------------------------------------------------------------------
+// v2.8.0 — Business Ontology (K = businessConcepts, C = conceptRelationships)
+// Aligned with schemas/ontology.schema.json and schemas/mcp-tools.json (sdl_trace_concept).
+// ---------------------------------------------------------------------------
+export type ConceptKind = 'term' | 'metric' | 'entity' | 'dimension' | 'policy';
+
+export type ConceptLifecycleStatus = 'draft' | 'active' | 'deprecated';
+
+export type ConceptRelationshipType =
+  | 'has_variant'
+  | 'has_part'
+  | 'is_a'
+  | 'derives'
+  | 'measures'
+  | 'identified_by'
+  | 'classifies'
+  | 'applies_to'
+  | 'scopes'
+  | 'equivalent_to'
+  | 'related_to'
+  | 'custom';
+
+export type ConceptRepresentation =
+  | { targetKind: 'objectType'; objectType: string }
+  | { targetKind: 'property'; objectType: string; property: string }
+  | { targetKind: 'semanticMetric'; semanticView: string; metric: string };
+
+interface BusinessConceptBase {
+  kind: ConceptKind;
+  label: string;
+  description: string;
+  /** Governance email in ontology.json; MCP/Explorer only expose the local alias (ownerRole). */
+  owner: string;
+  group: string;
+  lifecycleStatus: ConceptLifecycleStatus;
+  synonyms?: string[];
+  representation?: ConceptRepresentation;
+}
+
+/** formula and exclusions are only allowed when kind === 'metric'. */
+export type BusinessConcept =
+  | (BusinessConceptBase & { kind: 'metric'; formula?: string; exclusions?: string[] })
+  | (BusinessConceptBase & { kind: Exclude<ConceptKind, 'metric'>; formula?: never; exclusions?: never });
+
+interface ConceptRelationshipBase {
+  source: string;
+  target: string;
+  lifecycleStatus: ConceptLifecycleStatus;
+  rationale?: string;
+}
+
+/** label is mandatory for 'custom' and forbidden for the 11 canonical types. */
+export type ConceptRelationship =
+  | (ConceptRelationshipBase & { type: 'custom'; label: string })
+  | (ConceptRelationshipBase & { type: Exclude<ConceptRelationshipType, 'custom'>; label?: never });
+
+export type ConceptLineageDirection = 'root_cause' | 'impact' | 'definition';
+
+export interface ConceptLineageQuery {
+  concept: string;
+  direction: ConceptLineageDirection;
+  maxHops?: 1 | 2 | 3;
+  window?: { property: string; from: string; to: string };
+  snapshotId?: string;
+  branch?: string;
+}
+
+/** Public, PII-free projection of an active concept (never physical bindings). */
+export interface PublicBusinessConcept {
+  id: string;
+  kind: ConceptKind;
+  label: string;
+  description: string;
+  group: string;
+  ownerRole: string;
+  lifecycleStatus: 'active';
+  synonyms: string[];
+  formula?: string;
+  exclusions?: string[];
+  representation?: ConceptRepresentation;
+}
+
+export interface ConceptMetricEvaluation {
+  semanticView: string;
+  metric: string;
+  fn: 'count' | 'count_distinct' | 'sum' | 'avg' | 'min' | 'max';
+  evaluated: boolean;
+  reason?: 'MULTI_ENTITY_VIEW' | 'UNSUPPORTED_EXPRESSION' | 'UNBOUND_PROPERTY' | 'PII_PROPERTY';
+  objectType?: string;
+  value?: number | null;
+  rowCount?: number;
+  snapshotId?: string;
+}
+
+export interface ConceptLineageResult {
+  conceptId: string;
+  direction: ConceptLineageDirection;
+  /** direction === 'definition' */
+  concept?: PublicBusinessConcept & { matchedBy: 'id' | 'group.id' | 'label' | 'synonym' };
+  /** direction === 'root_cause' | 'impact' */
+  maxHops?: number;
+  snapshotId?: string;
+  branch?: string;
+  root?: PublicBusinessConcept;
+  nodes?: Array<{ concept: PublicBusinessConcept; hop: number; via: string }>;
+  edges?: Array<{ id: string; source: string; target: string; type: ConceptRelationshipType; label?: string; rationale?: string }>;
+  context?: Array<{ concept: PublicBusinessConcept; relationship: string; type: 'applies_to' | 'scopes' }>;
+  metrics?: Record<string, ConceptMetricEvaluation>;
+  sha256?: string;
+}

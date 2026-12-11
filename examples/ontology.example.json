@@ -1,5 +1,5 @@
 {
-  "version": "1.2.0",
+  "version": "1.3.0",
   "groups": {
     "commercial": {
       "label": "Núcleo Comercial",
@@ -28,7 +28,11 @@
         "orderId": {
           "type": "string",
           "sensitivity": "internal",
-          "standard": { "system": "schema.org", "term": "orderNumber", "match": "exact" }
+          "standard": {
+            "system": "schema.org",
+            "term": "orderNumber",
+            "match": "exact"
+          }
         },
         "tenantId": {
           "type": "string",
@@ -42,7 +46,11 @@
           "type": "string",
           "sensitivity": "pii",
           "maskingPolicy": "redact",
-          "standard": { "system": "schema.org", "term": "email", "match": "exact" }
+          "standard": {
+            "system": "schema.org",
+            "term": "email",
+            "match": "exact"
+          }
         },
         "totalAmount": {
           "type": "number",
@@ -59,7 +67,11 @@
             "indexName": "sdl_order_contracts_v1",
             "embeddingModel": "text-embedding-3-large",
             "dimensions": 3072,
-            "chunkMetadataFields": ["tenantId", "orderId", "sensitivity"],
+            "chunkMetadataFields": [
+              "tenantId",
+              "orderId",
+              "sensitivity"
+            ],
             "preRetrievalRls": true,
             "purgeOnErasure": true
           }
@@ -99,7 +111,11 @@
         "packageGtin": {
           "type": "string",
           "sensitivity": "internal",
-          "standard": { "system": "GS1", "term": "GTIN", "match": "exact" }
+          "standard": {
+            "system": "GS1",
+            "term": "GTIN",
+            "match": "exact"
+          }
         },
         "dispatchedAt": {
           "type": "timestamp",
@@ -131,7 +147,11 @@
         "customerId": {
           "type": "string",
           "sensitivity": "internal",
-          "standard": { "system": "schema.org", "term": "identifier", "match": "exact" }
+          "standard": {
+            "system": "schema.org",
+            "term": "identifier",
+            "match": "exact"
+          }
         },
         "tenantId": {
           "type": "string",
@@ -145,7 +165,11 @@
           "type": "string",
           "sensitivity": "pii",
           "maskingPolicy": "partial",
-          "standard": { "system": "schema.org", "term": "email", "match": "exact" }
+          "standard": {
+            "system": "schema.org",
+            "term": "email",
+            "match": "exact"
+          }
         },
         "validFrom": {
           "type": "timestamp",
@@ -167,7 +191,10 @@
       "source": "Shipment",
       "target": "Order",
       "cardinality": "N:1",
-      "joinKeys": { "source": "orderId", "target": "orderId" },
+      "joinKeys": {
+        "source": "orderId",
+        "target": "orderId"
+      },
       "measuredCoverage": 0.994,
       "temporalWindow": "P30D",
       "note": "Medido sobre ventana móvil de 30 días."
@@ -176,7 +203,10 @@
       "source": "Order",
       "target": "Customer",
       "cardinality": "N:1",
-      "joinKeys": { "source": "customerId", "target": "customerId" },
+      "joinKeys": {
+        "source": "customerId",
+        "target": "customerId"
+      },
       "measuredCoverage": 0.987,
       "temporalWindow": "P90D",
       "note": "Cruce resuelto sobre la versión vigente (isCurrent=true) o as-of validFrom/validTo."
@@ -198,7 +228,9 @@
           "contractDocRef": "contract_doc_uri",
           "updatedAt": "updated_at"
         },
-        "unbound": ["taxBreakdown"]
+        "unbound": [
+          "taxBreakdown"
+        ]
       },
       "Shipment": {
         "catalog": "sdl",
@@ -219,7 +251,10 @@
         "namespace": "commerce",
         "table": "customers_scd2",
         "freshnessColumn": "valid_from",
-        "partitionColumns": ["tenant_id", "is_current"],
+        "partitionColumns": [
+          "tenant_id",
+          "is_current"
+        ],
         "columns": {
           "customerVersionId": "customer_version_id",
           "customerId": "customer_id",
@@ -239,27 +274,298 @@
       "description": "Agregación diaria de pedidos e importe bruto por tenant (vista mono-entidad retrocompatible).",
       "baseObjectType": "Order",
       "owner": "domain-commerce@enterprise.org",
-      "grain": ["tenantId", "orderDate"],
+      "grain": [
+        "tenantId",
+        "orderDate"
+      ],
       "materialized": false,
       "refreshSlaMinutes": 60,
       "metrics": {
-        "orderCount": { "fn": "count", "expression": "COUNT(orderId)" },
-        "grossRevenue": { "fn": "sum", "expression": "SUM(totalAmount)" }
+        "orderCount": {
+          "fn": "count",
+          "expression": "COUNT(orderId)"
+        },
+        "grossRevenue": {
+          "fn": "sum",
+          "expression": "SUM(totalAmount)"
+        }
       }
     },
     "orderFulfillmentSummary": {
       "description": "Vista semántica multi-entidad que combina pedidos y envíos vía vínculo gobernado.",
-      "sourceObjectTypes": ["Order", "Shipment"],
-      "joinLinks": ["shipmentOfOrder"],
+      "sourceObjectTypes": [
+        "Order",
+        "Shipment"
+      ],
+      "joinLinks": [
+        "shipmentOfOrder"
+      ],
       "owner": "domain-logistics@enterprise.org",
-      "grain": ["tenantId", "orderDate"],
+      "grain": [
+        "tenantId",
+        "orderDate"
+      ],
       "materialized": false,
       "refreshSlaMinutes": 30,
       "metrics": {
-        "orderCount": { "fn": "count_distinct", "expression": "COUNT(DISTINCT Order.orderId)" },
-        "shipmentCount": { "fn": "count_distinct", "expression": "COUNT(DISTINCT Shipment.shipmentId)" },
-        "totalShippedAmount": { "fn": "sum", "expression": "SUM(Order.totalAmount)" }
+        "orderCount": {
+          "fn": "count_distinct",
+          "expression": "COUNT(DISTINCT Order.orderId)"
+        },
+        "shipmentCount": {
+          "fn": "count_distinct",
+          "expression": "COUNT(DISTINCT Shipment.shipmentId)"
+        },
+        "totalShippedAmount": {
+          "fn": "sum",
+          "expression": "SUM(Order.totalAmount)"
+        }
       }
+    }
+  },
+  "businessConcepts": {
+    "order": {
+      "kind": "entity",
+      "label": "Pedido",
+      "description": "Compromiso comercial de compra emitido por un cliente.",
+      "owner": "domain-commerce@enterprise.org",
+      "group": "commercial",
+      "lifecycleStatus": "active",
+      "synonyms": [
+        "Orden de compra"
+      ],
+      "representation": {
+        "targetKind": "objectType",
+        "objectType": "Order"
+      }
+    },
+    "orderIdentifier": {
+      "kind": "term",
+      "label": "Identificador de pedido",
+      "description": "Clave de negocio única de un pedido dentro de su tenant.",
+      "owner": "domain-commerce@enterprise.org",
+      "group": "commercial",
+      "lifecycleStatus": "active",
+      "synonyms": [
+        "Número de pedido"
+      ],
+      "representation": {
+        "targetKind": "property",
+        "objectType": "Order",
+        "property": "orderId"
+      }
+    },
+    "b2bOrder": {
+      "kind": "term",
+      "label": "Pedido B2B",
+      "description": "Variante de pedido emitida por un cliente empresarial.",
+      "owner": "domain-commerce@enterprise.org",
+      "group": "commercial",
+      "lifecycleStatus": "active"
+    },
+    "customerSegment": {
+      "kind": "dimension",
+      "label": "Segmento de cliente",
+      "description": "Clasificación comercial vigente del cliente.",
+      "owner": "domain-commerce@enterprise.org",
+      "group": "commercial",
+      "lifecycleStatus": "active",
+      "representation": {
+        "targetKind": "property",
+        "objectType": "Customer",
+        "property": "segment"
+      }
+    },
+    "grossRevenue": {
+      "kind": "metric",
+      "label": "Ingresos brutos",
+      "description": "Suma del importe bruto de los pedidos.",
+      "owner": "domain-commerce@enterprise.org",
+      "group": "commercial",
+      "lifecycleStatus": "active",
+      "synonyms": [
+        "Ventas brutas",
+        "Gross Sales"
+      ],
+      "formula": "SUM(totalAmount)",
+      "exclusions": [
+        "Pedidos de prueba interna"
+      ],
+      "representation": {
+        "targetKind": "semanticMetric",
+        "semanticView": "dailyOrdersByTenant",
+        "metric": "grossRevenue"
+      }
+    },
+    "orderCount": {
+      "kind": "metric",
+      "label": "Número de pedidos",
+      "description": "Recuento de pedidos.",
+      "owner": "domain-commerce@enterprise.org",
+      "group": "commercial",
+      "lifecycleStatus": "active",
+      "formula": "COUNT(orderId)",
+      "representation": {
+        "targetKind": "semanticMetric",
+        "semanticView": "dailyOrdersByTenant",
+        "metric": "orderCount"
+      }
+    },
+    "averageOrderValue": {
+      "kind": "metric",
+      "label": "Ticket medio",
+      "description": "Ingresos brutos divididos por el número de pedidos.",
+      "owner": "domain-commerce@enterprise.org",
+      "group": "commercial",
+      "lifecycleStatus": "active",
+      "synonyms": [
+        "AOV"
+      ],
+      "formula": "grossRevenue / orderCount"
+    },
+    "netRevenue": {
+      "kind": "metric",
+      "label": "Ingresos netos",
+      "description": "Ingresos brutos menos devoluciones (en diseño).",
+      "owner": "domain-commerce@enterprise.org",
+      "group": "commercial",
+      "lifecycleStatus": "draft",
+      "formula": "grossRevenue - refunds"
+    },
+    "revenueRecognitionPolicy": {
+      "kind": "policy",
+      "label": "Política de reconocimiento de ingresos",
+      "description": "Solo computan pedidos confirmados del tenant autenticado.",
+      "owner": "domain-commerce@enterprise.org",
+      "group": "commercial",
+      "lifecycleStatus": "active"
+    },
+    "shipment": {
+      "kind": "entity",
+      "label": "Envío",
+      "description": "Expedición física asociada a un pedido.",
+      "owner": "domain-logistics@enterprise.org",
+      "group": "fulfillment",
+      "lifecycleStatus": "active",
+      "synonyms": [
+        "Expedición"
+      ],
+      "representation": {
+        "targetKind": "objectType",
+        "objectType": "Shipment"
+      }
+    },
+    "shipmentCount": {
+      "kind": "metric",
+      "label": "Número de envíos",
+      "description": "Recuento de envíos distintos.",
+      "owner": "domain-logistics@enterprise.org",
+      "group": "fulfillment",
+      "lifecycleStatus": "active",
+      "formula": "COUNT(DISTINCT Shipment.shipmentId)",
+      "representation": {
+        "targetKind": "semanticMetric",
+        "semanticView": "orderFulfillmentSummary",
+        "metric": "shipmentCount"
+      }
+    },
+    "fulfillmentRate": {
+      "kind": "metric",
+      "label": "Tasa de cumplimiento",
+      "description": "Envíos distintos divididos por pedidos.",
+      "owner": "domain-logistics@enterprise.org",
+      "group": "fulfillment",
+      "lifecycleStatus": "active",
+      "formula": "shipmentCount / orderCount"
+    }
+  },
+  "conceptRelationships": {
+    "grossRevenueDerivesAov": {
+      "source": "grossRevenue",
+      "target": "averageOrderValue",
+      "type": "derives",
+      "lifecycleStatus": "active",
+      "rationale": "Numerador del ticket medio."
+    },
+    "orderCountDerivesAov": {
+      "source": "orderCount",
+      "target": "averageOrderValue",
+      "type": "derives",
+      "lifecycleStatus": "active",
+      "rationale": "Denominador del ticket medio."
+    },
+    "shipmentCountDerivesRate": {
+      "source": "shipmentCount",
+      "target": "fulfillmentRate",
+      "type": "derives",
+      "lifecycleStatus": "active"
+    },
+    "orderCountDerivesRate": {
+      "source": "orderCount",
+      "target": "fulfillmentRate",
+      "type": "derives",
+      "lifecycleStatus": "active"
+    },
+    "grossRevenueDerivesNet": {
+      "source": "grossRevenue",
+      "target": "netRevenue",
+      "type": "derives",
+      "lifecycleStatus": "draft"
+    },
+    "orderHasPartShipment": {
+      "source": "order",
+      "target": "shipment",
+      "type": "has_part",
+      "lifecycleStatus": "active"
+    },
+    "orderHasVariantB2b": {
+      "source": "order",
+      "target": "b2bOrder",
+      "type": "has_variant",
+      "lifecycleStatus": "active"
+    },
+    "b2bOrderIsAOrder": {
+      "source": "b2bOrder",
+      "target": "order",
+      "type": "is_a",
+      "lifecycleStatus": "active"
+    },
+    "policyAppliesToRevenue": {
+      "source": "revenueRecognitionPolicy",
+      "target": "grossRevenue",
+      "type": "applies_to",
+      "lifecycleStatus": "active"
+    },
+    "segmentScopesRevenue": {
+      "source": "customerSegment",
+      "target": "grossRevenue",
+      "type": "scopes",
+      "lifecycleStatus": "active"
+    },
+    "revenueMeasuresOrder": {
+      "source": "grossRevenue",
+      "target": "order",
+      "type": "measures",
+      "lifecycleStatus": "active"
+    },
+    "orderIdentifiedBy": {
+      "source": "order",
+      "target": "orderIdentifier",
+      "type": "identified_by",
+      "lifecycleStatus": "active"
+    },
+    "segmentClassifiesOrder": {
+      "source": "customerSegment",
+      "target": "order",
+      "type": "classifies",
+      "lifecycleStatus": "active"
+    },
+    "orderFulfilledByShipment": {
+      "source": "order",
+      "target": "shipment",
+      "type": "custom",
+      "lifecycleStatus": "active",
+      "label": "se cumple mediante"
     }
   }
 }

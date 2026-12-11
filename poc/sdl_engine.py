@@ -16,7 +16,10 @@ from datetime import datetime, timezone
 import hashlib
 import hmac
 import json
+import math
+import re
 import sqlite3
+import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterator
@@ -358,7 +361,313 @@ def validate_ontology_invariants(ontology: dict[str, Any]) -> list[OntologyInvar
                     )
                 )
 
+    issues.extend(validate_concept_invariants(ontology))
     return issues
+
+
+CONCEPT_KINDS = ("term", "metric", "entity", "dimension", "policy")
+SYMMETRIC_RELATIONSHIP_TYPES = ("equivalent_to", "related_to")
+ACYCLIC_RELATIONSHIP_TYPES = ("derives", "has_part", "is_a")
+_RELATIONSHIP_SOURCE_KIND = {"applies_to": "policy", "measures": "metric", "classifies": "dimension"}
+
+
+_RFC3339_RE = re.compile(
+    r"^\d{4}-\d{2}-\d{2}[Tt ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:[Zz]|[+-]\d{2}:\d{2})$"
+)
+
+
+def _is_rfc3339_date_time(value: object) -> bool:
+    if not isinstance(value, str):
+        return True  # format assertions only apply to strings (JSON Schema semantics)
+    if not _RFC3339_RE.match(value):
+        return False
+    try:
+        datetime.fromisoformat(value.replace("z", "Z").replace("Z", "+00:00").replace("t", "T"))
+    except ValueError:
+        return False
+    return True
+
+
+def governed_format_checker() -> jsonschema.FormatChecker:
+    """FormatChecker with 'email' plus a dependency-free RFC 3339 'date-time' check (GAL-010)."""
+    checker = jsonschema.FormatChecker()
+    checker.checks("date-time")(_is_rfc3339_date_time)
+    return checker
+
+
+def normalize_term(text: Any) -> str:
+    """Canonical comparison key for labels and synonyms (NFKC + collapsed whitespace + casefold)."""
+    return " ".join(unicodedata.normalize("NFKC", str(text)).split()).casefold()
+
+
+_FORMULA_TOKEN_RE = re.compile(r"'(?:[^']|'')*'|[A-Za-z0-9_$.]+|\S")
+_FORMULA_WORD_RE = re.compile(r"[A-Za-z0-9_$.]+")
+
+
+def canonical_formula(text: Any) -> str:
+    """Canonical formula key (GAL-004).
+
+    String literals '...' (with '' escapes) are kept verbatim; everything else is casefolded.
+    Punctuation joins without spaces; adjacent word/identifier tokens keep exactly one space,
+    so COUNT(DISTINCT x) != COUNT(distinctx). An unterminated literal fails closed by being
+    kept verbatim as the remaining text.
+    """
+    source = unicodedata.normalize("NFKC", str(text))
+    out: list[str] = []
+    prev_word = False
+    pos = 0
+    while pos < len(source):
+        if source[pos].isspace():
+            pos += 1
+            continue
+        match = _FORMULA_TOKEN_RE.match(source, pos)
+        token = match.group(0) if match else source[pos:]
+        if token == "'":  # unterminated literal: keep the rest verbatim
+            token = source[pos:]
+        pos += len(token)
+        is_literal = token.startswith("'")
+        is_word = not is_literal and bool(_FORMULA_WORD_RE.fullmatch(token))
+        if is_word and prev_word:
+            out.append(" ")
+        out.append(token if is_literal else token.casefold())
+        prev_word = is_word
+    return "".join(out)
+
+
+def _issue(code: str, path: str, message: str) -> OntologyInvariantIssue:
+    return OntologyInvariantIssue(code=code, path=path, message=message)
+
+
+def validate_concept_invariants(ontology: dict[str, Any]) -> list[OntologyInvariantIssue]:
+    """REQ-002: anti-drift and graph-quality invariants over businessConcepts (K) and conceptRelationships (C)."""
+    concepts = ontology.get("businessConcepts") or {}
+    relationships = ontology.get("conceptRelationships") or {}
+    if not isinstance(concepts, dict) or not isinstance(relationships, dict):
+        return [_issue("INVALID_CONCEPT_SECTION", "businessConcepts", "Concept sections must be JSON objects")]
+    issues: list[OntologyInvariantIssue] = []
+    groups: dict[str, Any] = ontology.get("groups") or {}
+    object_types: dict[str, Any] = ontology.get("objectTypes") or {}
+    semantic_views: dict[str, Any] = ontology.get("semanticViews") or {}
+
+    # 1. Domain integrity, metric-only fields and representation anchoring
+    for cid in sorted(concepts):
+        cdef = concepts[cid]
+        path = f"businessConcepts.{cid}"
+        if cdef.get("group") not in groups:
+            issues.append(_issue("UNKNOWN_CONCEPT_GROUP", f"{path}.group",
+                                 f"group '{cdef.get('group')}' is not declared in top-level groups"))
+        if cdef.get("kind") != "metric":
+            for field_name in ("formula", "exclusions"):
+                if field_name in cdef:
+                    issues.append(_issue("METRIC_ONLY_FIELD", f"{path}.{field_name}",
+                                         f"'{field_name}' is only allowed when kind == 'metric'"))
+        issues.extend(_validate_representation(cid, cdef, object_types, semantic_views))
+
+    # 2. Intra-domain label/synonym uniqueness among non-deprecated concepts
+    owners_by_key: dict[tuple[str, str], tuple[str, str]] = {}
+    for cid in sorted(concepts):
+        cdef = concepts[cid]
+        if cdef.get("lifecycleStatus") == "deprecated":
+            continue
+        grp = str(cdef.get("group"))
+        terms = [("label", cdef.get("label", ""))] + [("synonym", s) for s in cdef.get("synonyms", [])]
+        seen_local: set[str] = set()
+        for role, raw in terms:
+            key = normalize_term(raw)
+            if key in seen_local:
+                continue
+            seen_local.add(key)
+            prev = owners_by_key.get((grp, key))
+            if prev is None:
+                owners_by_key[(grp, key)] = (cid, role)
+                continue
+            code = "CONCEPT_LABEL_COLLISION" if role == "label" and prev[1] == "label" else "CONCEPT_SYNONYM_COLLISION"
+            issues.append(_issue(code, path_of(cid),
+                                 f"{role} '{raw}' collides with {prev[1]} of '{prev[0]}' in group '{grp}'"))
+
+    # 3. Graph integrity
+    seen_edges: set[tuple[Any, Any, Any]] = set()
+    for rid in sorted(relationships):
+        rdef = relationships[rid]
+        path = f"conceptRelationships.{rid}"
+        src, tgt, rtype = rdef.get("source"), rdef.get("target"), rdef.get("type")
+        if (rtype == "custom") != ("label" in rdef):
+            issues.append(_issue("CUSTOM_LABEL_RULE", f"{path}.label",
+                                 "label is required for 'custom' and forbidden for canonical types"))
+        missing = sorted(str(end) for end in (src, tgt) if end not in concepts)
+        if missing:
+            issues.append(_issue("UNKNOWN_RELATIONSHIP_ENDPOINT", path,
+                                 f"Relationship '{rid}' references unknown concept(s) {missing}"))
+            continue
+        if src == tgt:
+            issues.append(_issue("SELF_RELATIONSHIP", path, f"Relationship '{rid}' links '{src}' to itself"))
+            continue
+        edge = (src, tgt, rtype)
+        if edge in seen_edges or (rtype in SYMMETRIC_RELATIONSHIP_TYPES and (tgt, src, rtype) in seen_edges):
+            issues.append(_issue("DUPLICATE_RELATIONSHIP", path, f"Duplicate relationship {edge}"))
+        seen_edges.add(edge)
+        if rdef.get("lifecycleStatus") == "active":
+            for end in (src, tgt):
+                if concepts[end].get("lifecycleStatus") != "active":
+                    issues.append(_issue("INACTIVE_RELATIONSHIP_ENDPOINT", path,
+                                         f"Active relationship '{rid}' connects non-active concept '{end}'"))
+        required_kind = _RELATIONSHIP_SOURCE_KIND.get(str(rtype))
+        if required_kind is not None and concepts[src].get("kind") != required_kind:
+            issues.append(_issue("RELATIONSHIP_ROLE_MISMATCH", f"{path}.source",
+                                 f"'{rtype}' requires source.kind == '{required_kind}'"))
+
+    # 4. Active metrics must be anchored to a semanticMetric or derived from an active governed metric
+    for cid in sorted(concepts):
+        cdef = concepts[cid]
+        if cdef.get("kind") != "metric" or cdef.get("lifecycleStatus") != "active":
+            continue
+        if (cdef.get("representation") or {}).get("targetKind") == "semanticMetric":
+            continue
+        if not _has_active_metric_input(cid, concepts, relationships):
+            issues.append(_issue("ORPHAN_ACTIVE_METRIC", path_of(cid),
+                                 f"Active metric '{cid}' has no semanticMetric anchor nor active incoming 'derives'"))
+
+    # 5. Strict DAG on derives / has_part / is_a
+    for rtype in ACYCLIC_RELATIONSHIP_TYPES:
+        cycle = _find_cycle(relationships, rtype)
+        if cycle:
+            issues.append(_issue("CONCEPT_CYCLE", f"conceptRelationships[{rtype}]",
+                                 f"Cycle detected in '{rtype}' subgraph: {' -> '.join(cycle)}"))
+    return issues
+
+
+def path_of(cid: str) -> str:
+    return f"businessConcepts.{cid}"
+
+
+def _has_active_metric_input(cid: str, concepts: dict[str, Any], relationships: dict[str, Any]) -> bool:
+    for rdef in relationships.values():
+        source = concepts.get(rdef.get("source")) or {}
+        if (
+            rdef.get("type") == "derives"
+            and rdef.get("target") == cid
+            and rdef.get("lifecycleStatus") == "active"
+            and source.get("kind") == "metric"
+            and source.get("lifecycleStatus") == "active"
+        ):
+            return True
+    return False
+
+
+def _validate_representation(
+    cid: str, cdef: dict[str, Any], object_types: dict[str, Any], semantic_views: dict[str, Any]
+) -> list[OntologyInvariantIssue]:
+    rep = cdef.get("representation")
+    if rep is None:
+        return []
+    path = f"businessConcepts.{cid}.representation"
+    kind = rep.get("targetKind")
+    if kind in ("objectType", "property"):
+        obj = object_types.get(rep.get("objectType"))
+        if obj is None:
+            return [_issue("UNKNOWN_REPRESENTATION_TARGET", path, f"objectType '{rep.get('objectType')}' does not exist")]
+        if kind == "property" and rep.get("property") not in obj.get("properties", {}):
+            return [_issue("UNKNOWN_REPRESENTATION_TARGET", path,
+                           f"property '{rep.get('objectType')}.{rep.get('property')}' does not exist")]
+        return []
+    if kind == "semanticMetric":
+        metric = (semantic_views.get(rep.get("semanticView")) or {}).get("metrics", {}).get(rep.get("metric"))
+        if metric is None:
+            return [_issue("UNKNOWN_REPRESENTATION_TARGET", path,
+                           f"semantic metric '{rep.get('semanticView')}.{rep.get('metric')}' does not exist")]
+        if "formula" in cdef and canonical_formula(cdef["formula"]) != canonical_formula(metric.get("expression", "")):
+            return [_issue("FORMULA_DRIFT", f"businessConcepts.{cid}.formula",
+                           "formula diverges from the governed semantic metric expression")]
+        return []
+    return [_issue("UNKNOWN_REPRESENTATION_TARGET", path, f"unsupported targetKind '{kind}'")]
+
+
+def _find_cycle(relationships: dict[str, Any], rtype: str) -> list[str]:
+    """Iterative, deterministic DFS returning the first cycle in the rtype subgraph, or []."""
+    adjacency: dict[str, list[str]] = {}
+    for rid in sorted(relationships):
+        rdef = relationships[rid]
+        if rdef.get("type") == rtype:
+            adjacency.setdefault(str(rdef.get("source")), []).append(str(rdef.get("target")))
+    state: dict[str, int] = {}  # 1 = on current path, 2 = fully explored
+    for root in sorted(adjacency):
+        if root in state:
+            continue
+        stack: list[list[Any]] = [[root, 0]]
+        state[root] = 1
+        while stack:
+            node, idx = stack[-1]
+            children = adjacency.get(node, [])
+            if idx >= len(children):
+                stack.pop()
+                state[node] = 2
+                continue
+            stack[-1][1] = idx + 1
+            child = children[idx]
+            if state.get(child) == 1:
+                path = [entry[0] for entry in stack]
+                return path[path.index(child):] + [child]
+            if child not in state:
+                state[child] = 1
+                stack.append([child, 0])
+    return []
+
+
+def owner_role(owner: Any) -> str:
+    """Local alias before '@' (never the email domain)."""
+    local = str(owner or "").strip().split("@", 1)[0]
+    return local or "unassigned"
+
+
+# Strict: every '@' plus the following non-space run (domain, IP-literal, '@@...') is dropped,
+# so RFC forms like x@[10.0.0.1], "john doe"@corp.example or a@@b.co never keep an '@'.
+_EMAIL_DOMAIN_RE = re.compile(r"@+\S*")
+
+
+def redact_emails(text: str) -> str:
+    """Strips every '@' and the domain run after it, keeping only the local alias."""
+    return _EMAIL_DOMAIN_RE.sub("", text)
+
+
+def public_concept(cid: str, cdef: dict[str, Any]) -> dict[str, Any]:
+    """Logical, PII-free and binding-free projection of a business concept."""
+    out: dict[str, Any] = {
+        "id": cid,
+        "kind": cdef["kind"],
+        "label": redact_emails(cdef["label"]),
+        "description": redact_emails(cdef["description"]),
+        "group": cdef["group"],
+        "ownerRole": owner_role(cdef.get("owner")),
+        "lifecycleStatus": cdef["lifecycleStatus"],
+        "synonyms": [redact_emails(x) for x in cdef.get("synonyms", [])],
+    }
+    if cdef["kind"] == "metric":
+        for key in ("formula", "exclusions"):
+            if key in cdef:
+                out[key] = redact_emails(cdef[key]) if isinstance(cdef[key], str) else [redact_emails(x) for x in cdef[key]]
+    if isinstance(cdef.get("representation"), dict):
+        out["representation"] = dict(cdef["representation"])
+    return out
+
+
+def active_concept_graph(ontology: dict[str, Any]) -> dict[str, Any]:
+    """Only active concepts and active relationships between active concepts (sorted, deterministic)."""
+    concepts: dict[str, Any] = ontology.get("businessConcepts") or {}
+    relationships: dict[str, Any] = ontology.get("conceptRelationships") or {}
+    active = {cid: c for cid, c in concepts.items() if c.get("lifecycleStatus") == "active"}
+    rels: list[dict[str, Any]] = []
+    for rid in sorted(relationships):
+        rdef = relationships[rid]
+        if rdef.get("lifecycleStatus") != "active":
+            continue
+        if rdef.get("source") not in active or rdef.get("target") not in active:
+            continue
+        entry = {"id": rid, "source": rdef["source"], "target": rdef["target"], "type": rdef["type"]}
+        for key in ("label", "rationale"):
+            if key in rdef:
+                entry[key] = redact_emails(rdef[key])
+        rels.append(entry)
+    return {"concepts": [public_concept(cid, active[cid]) for cid in sorted(active)], "relationships": rels}
 
 
 class SDLEngine:
@@ -368,7 +677,7 @@ class SDLEngine:
     def __init__(self, ontology_path: Path, schema_path: Path, binding_env: str | None = None) -> None:
         self.ontology = json.loads(ontology_path.read_text(encoding="utf-8"))
         schema = json.loads(schema_path.read_text(encoding="utf-8"))
-        jsonschema.Draft202012Validator(schema).validate(self.ontology)
+        jsonschema.Draft202012Validator(schema, format_checker=governed_format_checker()).validate(self.ontology)
         invariant_issues = validate_ontology_invariants(self.ontology)
         if invariant_issues:
             summary = "; ".join(f"[{iss.code}] {iss.path}: {iss.message}" for iss in invariant_issues)
@@ -381,6 +690,25 @@ class SDLEngine:
         # Branch -> ordered list of snapshot_ids; snapshot_id -> entity rows
         self.branches: dict[str, list[str]] = {"main": ["snap_001"]}
         self.snapshots: dict[str, dict[str, list[dict[str, Any]]]] = {"snap_001": {}}
+        # Append-only audit trail of governed agent reasoning calls (REQ-003)
+        self.agent_traces: list[dict[str, Any]] = []
+
+    def close(self) -> None:
+        """Closes the in-memory SQLite connection (idempotent)."""
+        conn = getattr(self, "conn", None)
+        if conn is not None:
+            conn.close()
+            self.conn = None  # type: ignore[assignment]
+
+    def __enter__(self) -> "SDLEngine":
+        return self
+
+    def __exit__(self, *exc_info: Any) -> None:
+        self.close()
+
+    def __del__(self) -> None:
+        # Safety net only: callers should use close() / the context manager explicitly.
+        self.close()
 
     def _resolve_binding_env(self, requested: str | None) -> str:
         envs: dict[str, Any] = self.ontology["bindings"]
@@ -879,3 +1207,272 @@ class SDLEngine:
             "piiColumnsMasked": list(pii_props.keys()),
             "chunks": _chunk_iterator(),
         }
+
+    # ------------------------------------------------------------------
+    # v2.8.0 — Business Ontology (K, C): governed resolution and lineage
+    # ------------------------------------------------------------------
+    MAX_LINEAGE_HOPS = 3
+    _MAX_CONCEPT_QUERY_LENGTH = 256
+    _METRIC_EXPRESSION_RE = re.compile(
+        r"^\s*(COUNT|SUM|AVG|MIN|MAX)\s*\(\s*(DISTINCT\s+)?(?:(?:([A-Za-z]\w*)\.)?([A-Za-z]\w*)|(\*))\s*\)\s*$",
+        re.IGNORECASE,
+    )
+
+    @staticmethod
+    def _require_actor(ctx: ExecutionContext | None) -> None:
+        if ctx is None or not isinstance(ctx.actor_id, str) or not ctx.actor_id.strip():
+            raise UnauthorizedAccessError("Authenticated actor_id is required")
+        if "deny:all" in ctx.user_permissions:
+            raise UnauthorizedAccessError("Actor lacks nominal query permission")
+
+    def resolve_concept(
+        self,
+        query: str,
+        group: str | None = None,
+        ctx: ExecutionContext | None = None,
+    ) -> dict[str, Any]:
+        """Resolves an active concept by id, 'group.id', label or synonym (case-insensitive)."""
+        if ctx is not None:
+            self._require_actor(ctx)
+        if not isinstance(query, str) or not query.strip() or len(query) > self._MAX_CONCEPT_QUERY_LENGTH:
+            raise OntologyValidationError("Concept query must be a non-empty string of at most 256 characters")
+        if group is not None and (not isinstance(group, str) or group not in (self.ontology.get("groups") or {})):
+            raise OntologyValidationError(f"Unknown group: {group}")
+
+        concepts: dict[str, Any] = self.ontology.get("businessConcepts") or {}
+        candidates = {
+            cid: cdef
+            for cid, cdef in concepts.items()
+            if cdef.get("lifecycleStatus") == "active" and (group is None or cdef.get("group") == group)
+        }
+        text = query.strip()
+        if text in candidates:
+            return {**public_concept(text, candidates[text]), "matchedBy": "id"}
+        grp_part, dot, id_part = text.partition(".")
+        if dot and id_part in candidates and candidates[id_part].get("group") == grp_part:
+            return {**public_concept(id_part, candidates[id_part]), "matchedBy": "group.id"}
+
+        key = normalize_term(text)
+        matches: list[tuple[str, str]] = []
+        for cid in sorted(candidates):
+            cdef = candidates[cid]
+            if normalize_term(cdef.get("label", "")) == key:
+                matches.append((cid, "label"))
+            elif any(normalize_term(s) == key for s in cdef.get("synonyms", [])):
+                matches.append((cid, "synonym"))
+        if not matches:
+            raise OntologyValidationError(f"Unknown or non-active business concept: {text}")
+        if len(matches) > 1:
+            raise OntologyValidationError(
+                f"Ambiguous business concept '{text}' across groups; qualify it as 'group.id'"
+            )
+        cid, matched_by = matches[0]
+        return {**public_concept(cid, candidates[cid]), "matchedBy": matched_by}
+
+    @staticmethod
+    def _validate_window(window: Any) -> dict[str, str] | None:
+        if window is None:
+            return None
+        if (
+            not isinstance(window, dict)
+            or set(window) != {"property", "from", "to"}
+            or not all(isinstance(v, str) and v.strip() for v in window.values())
+        ):
+            raise OntologyValidationError("window must be {'property', 'from', 'to'} with non-empty strings")
+        return dict(window)
+
+    def trace_concept_lineage(
+        self,
+        concept_id: str,
+        direction: str,
+        max_hops: int = 3,
+        window: dict[str, str] | None = None,
+        snapshot_id: str | None = None,
+        branch: str = "main",
+        ctx: ExecutionContext | None = None,
+    ) -> dict[str, Any]:
+        """Bounded (<= 3 hops) root-cause / impact walk over active relationships, pinned to one snapshot."""
+        self._require_actor(ctx)
+        if direction not in ("root_cause", "impact"):
+            raise OntologyValidationError("direction must be 'root_cause' or 'impact'")
+        if isinstance(max_hops, bool) or not isinstance(max_hops, int) or not 1 <= max_hops <= self.MAX_LINEAGE_HOPS:
+            raise OntologyValidationError("max_hops must be an integer between 1 and 3")
+        safe_window = self._validate_window(window)
+        if not isinstance(branch, str) or branch not in self.branches:
+            raise OntologyValidationError(f"Unknown branch: {branch}")
+        snap_id = snapshot_id if snapshot_id is not None else self.branches[branch][-1]
+        if not isinstance(snap_id, str) or snap_id not in self.snapshots:
+            raise SnapshotNotFoundError(f"Snapshot '{snap_id}' not found or expired")
+
+        graph = active_concept_graph(self.ontology)
+        concepts = {c["id"]: c for c in graph["concepts"]}
+        if not isinstance(concept_id, str) or concept_id not in concepts:
+            raise OntologyValidationError(f"Unknown or non-active business concept: {concept_id}")
+        rels: list[dict[str, Any]] = graph["relationships"]
+
+        def neighbours(node: str) -> list[tuple[str, dict[str, Any]]]:
+            out: list[tuple[str, dict[str, Any]]] = []
+            for rel in rels:
+                if direction == "root_cause":
+                    if rel["type"] == "derives" and rel["target"] == node:
+                        out.append((rel["source"], rel))
+                    elif rel["type"] == "has_part" and rel["source"] == node:
+                        out.append((rel["target"], rel))
+                else:
+                    if rel["type"] == "derives" and rel["source"] == node:
+                        out.append((rel["target"], rel))
+                    elif rel["type"] == "has_part" and rel["target"] == node:
+                        out.append((rel["source"], rel))
+            return out
+
+        visited = {concept_id}
+        frontier = [concept_id]
+        nodes: list[dict[str, Any]] = []
+        edges: dict[str, dict[str, Any]] = {}
+        for hop in range(1, max_hops + 1):
+            next_frontier: list[str] = []
+            for node in frontier:
+                for neighbour, rel in neighbours(node):
+                    edges.setdefault(rel["id"], rel)
+                    if neighbour in visited:
+                        continue
+                    visited.add(neighbour)
+                    next_frontier.append(neighbour)
+                    nodes.append({"concept": concepts[neighbour], "hop": hop, "via": rel["id"]})
+            frontier = sorted(next_frontier)
+            if not frontier:
+                break
+
+        context: list[dict[str, Any]] = []
+        if direction == "root_cause":
+            for rel in rels:
+                if rel["target"] == concept_id and rel["type"] in ("applies_to", "scopes"):
+                    context.append({"concept": concepts[rel["source"]], "relationship": rel["id"], "type": rel["type"]})
+
+        metrics: dict[str, Any] = {}
+        for cid in [concept_id] + [n["concept"]["id"] for n in nodes]:
+            evaluation = self._evaluate_concept_metric(concepts[cid], safe_window, snap_id, branch, ctx)
+            if evaluation is not None:
+                metrics[cid] = evaluation
+
+        result: dict[str, Any] = {
+            "conceptId": concept_id,
+            "direction": direction,
+            "maxHops": max_hops,
+            "snapshotId": snap_id,
+            "branch": branch,
+            "window": safe_window,
+            "root": concepts[concept_id],
+            "nodes": nodes,
+            "edges": [edges[k] for k in sorted(edges)],
+            "context": context,
+            "metrics": metrics,
+        }
+        result["sha256"] = hashlib.sha256(json.dumps(result, sort_keys=True).encode("utf-8")).hexdigest()
+        self.agent_traces.append(
+            {
+                "operation": "trace_concept_lineage",
+                "actorType": ctx.actor_type,
+                "actorId": ctx.actor_id,
+                "tenantId": ctx.tenant_id,
+                "conceptId": concept_id,
+                "direction": direction,
+                "maxHops": max_hops,
+                "snapshotId": snap_id,
+                "branch": branch,
+                "window": safe_window,
+                "nodeCount": len(nodes),
+                "evaluatedMetrics": sorted(k for k, v in metrics.items() if v["evaluated"]),
+                "sha256": result["sha256"],
+            }
+        )
+        return result
+
+    def _evaluate_concept_metric(
+        self,
+        concept: dict[str, Any],
+        window: dict[str, str] | None,
+        snap_id: str,
+        branch: str,
+        ctx: ExecutionContext,
+    ) -> dict[str, Any] | None:
+        """Aggregates a semanticMetric-anchored concept on a mono-entity view under the pinned snapshot."""
+        rep = concept.get("representation") or {}
+        if rep.get("targetKind") != "semanticMetric":
+            return None
+        sv_def = self.ontology["semanticViews"][rep["semanticView"]]
+        metric_def = sv_def["metrics"][rep["metric"]]
+        base = {"semanticView": rep["semanticView"], "metric": rep["metric"], "fn": metric_def["fn"]}
+        sources = sv_def.get("sourceObjectTypes") or [sv_def.get("baseObjectType")]
+        if len(sources) != 1:
+            return {**base, "evaluated": False, "reason": "MULTI_ENTITY_VIEW"}
+        obj_type = sources[0]
+        match = self._METRIC_EXPRESSION_RE.match(metric_def["expression"])
+        if match is None or (match.group(3) is not None and match.group(3) != obj_type):
+            return {**base, "evaluated": False, "reason": "UNSUPPORTED_EXPRESSION"}
+        count_star = match.group(5) is not None
+        if count_star and (match.group(1).upper() != "COUNT" or match.group(2) or metric_def["fn"] != "count"):
+            return {**base, "evaluated": False, "reason": "UNSUPPORTED_EXPRESSION"}
+        if count_star:
+            # COUNT(*) counts rows: project any bound non-PII property (sorted for determinism).
+            props = self.object_types.get(obj_type, {}).get("properties", {})
+            bound = self.bindings.get(obj_type, {}).get("columns", {})
+            safe = sorted(p for p in bound if p in props and props[p]["sensitivity"] != "pii")
+            if not safe:
+                return {**base, "evaluated": False, "reason": "UNBOUND_PROPERTY"}
+            prop = safe[0]
+        else:
+            prop = match.group(4)
+        prop_def = self.object_types.get(obj_type, {}).get("properties", {}).get(prop)
+        if prop_def is None or prop not in self.bindings.get(obj_type, {}).get("columns", {}):
+            return {**base, "evaluated": False, "reason": "UNBOUND_PROPERTY"}
+        if prop_def["sensitivity"] == "pii":
+            return {**base, "evaluated": False, "reason": "PII_PROPERTY"}
+
+        res = self.fetch(
+            ObjectQuery(
+                object_type=obj_type,
+                properties=[prop],
+                window=window,
+                limit=self.MAX_POLICY_LIMIT,
+                snapshot_id=snap_id,
+                branch=branch,
+            ),
+            ctx,
+        )
+        if res["truncated"]:
+            raise QuotaExceededError("Metric evaluation exceeds the 10,000-row governed cap")
+        values = [row[prop] for row in res["rows"] if row[prop] is not None]
+        fn = metric_def["fn"]
+        if count_star:
+            value: float | int | None = len(res["rows"])
+        elif fn == "count":
+            value = len(values)
+        elif fn == "count_distinct":
+            if prop_def.get("type") in ("number", "integer"):
+                try:
+                    values = [float(v) for v in values]
+                except ValueError as exc:
+                    raise OntologyValidationError(f"Non-numeric value in metric property '{prop}'") from exc
+            value = len(set(values))
+        else:
+            try:
+                numbers = [float(v) for v in values]
+            except ValueError as exc:
+                raise OntologyValidationError(f"Non-numeric value in metric property '{prop}'") from exc
+            if not all(math.isfinite(n) for n in numbers):
+                raise OntologyValidationError(f"Non-finite value (NaN/inf) in metric property '{prop}'")
+            if not numbers:
+                value = None  # SQL aggregates (SUM included) over an empty set are NULL
+            elif fn == "sum":
+                value = sum(numbers)
+            elif fn == "avg":
+                value = sum(numbers) / len(numbers)
+            elif fn == "min":
+                value = min(numbers)
+            else:
+                value = max(numbers)
+        if isinstance(value, float) and not math.isfinite(value):
+            raise OntologyValidationError(f"Metric '{rep['metric']}' overflowed to a non-finite value")
+        return {**base, "evaluated": True, "objectType": obj_type, "value": value,
+                "rowCount": res["rowCount"], "snapshotId": res["snapshotId"]}
